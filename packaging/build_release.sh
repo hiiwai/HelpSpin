@@ -26,11 +26,14 @@ git checkout -q main 2>/dev/null || true
 git reset --hard -q "v$v"
 git remote remove origin 2>/dev/null || true
 git reflog expire --expire=now --all
-git gc --prune=now -q 2>/dev/null || true
+# One pack thread: with several, delta selection depends on thread timing and
+# the bundle (and so the zip) differs from build to build on a multi-core
+# machine.
+git -c pack.threads=1 gc --prune=now -q 2>/dev/null || true
 ts=$(git log -1 --format=%cI "v$v")
 mkdir -p "$work/out/helspin"
 git archive "v$v" | tar -x -C "$work/out/helspin"
-git bundle create -q "$work/out/helspin/helspin-$u.bundle" --all 2>/dev/null
+git -c pack.threads=1 bundle create -q "$work/out/helspin/helspin-$u.bundle" --all 2>/dev/null
 cd "$work/out"
 find helspin -exec touch --no-dereference --date="$ts" {} +
 rm -f "$dest"

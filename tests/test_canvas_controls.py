@@ -2539,6 +2539,12 @@ def test_a_dragged_label_survives_a_later_insertion(qtbot):
 
 def _canvas_with_trace(qtbot):
     canvas = SpectrumCanvas(reader=FakeReader())
+    # Registered so it is closed when the test ends. Two tests below SHOW it;
+    # unregistered, that window stayed open at the top-left of the screen
+    # for the rest of the run and took the mouse events meant for a later
+    # test's canvas at the same spot (test_copy_image's crosshair test then
+    # failed in a full run and passed on its own).
+    qtbot.addWidget(canvas)
     canvas.handle_mime_data(mime_for(item(path="/d/a", label="one")))
     qtbot.waitUntil(lambda: len(canvas.traces) == 1, timeout=3000)
     return canvas

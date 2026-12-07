@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.9.29 - 2026-12-07 (test build -- not published until confirmed)
+
+### Added: negative 2D contours, and Pos / Neg / Both buttons
+
+Until now a 2D map drew POSITIVE contour levels only, so every negative peak
+-- the CH2 peaks of a multiplicity-edited HSQC, folded peaks, NOE/ROE
+cross-peaks of opposite sign -- was simply not on the plot.
+
+- **Negative contours.** The negative levels mirror the positive ones: same
+  noise-based floor, same factor, same number of levels.
+- **Pos / Neg / Both** -- three toolbar buttons, exactly one lit, like
+  Overlay / Stacked. They appear in 2D mode only, so the 1D toolbar is
+  unchanged. Both is the default. The choice applies to every map on the
+  canvas, is one Undo step, and is saved in sessions.
+- **Colour pairs.** Each 2D spectrum is drawn in two colours: its own colour
+  for positive contours and, by default, the COMPLEMENTARY colour (hue turned
+  half way round the colour wheel) for negative ones. Black and greys, which
+  have no hue to turn, pair with red. The negative colour follows the
+  spectrum's colour until you choose one yourself.
+- **Both colours stay visible.** Any contour colour with less than 3:1
+  contrast against the white plot (WCAG non-text contrast) is darkened,
+  keeping its hue, until it reaches 3:1. This catches pale palette colours
+  (Rainbow yellow, Tol light blue) and pale complements (blue's complement
+  is yellow). Colours that are already visible are drawn exactly as chosen.
+  1D traces are not affected.
+- **Neg colour** in the spectrum list (2D only, under **Pos colour**):
+  *Choose...* sets a spectrum's negative colour; *Automatic* returns it to the
+  complement. Both buttons show a swatch of the colour as drawn. A new palette
+  or Preferences slot colours reset the pairs to automatic.
+- **Names say which is which.** With Both, each name on the plot (overlay
+  corner names and panel titles) is followed by a **+** and a **-** in the
+  pair's two colours. With Pos or Neg alone the name is in the colour drawn.
+- **Sessions.** A session saved now keeps the Pos/Neg/Both choice and any
+  chosen negative colours. A session from an earlier version restores with
+  **Pos** -- that is what it showed when it was saved.
+
+Only contour levels the data actually reaches are drawn. A map with no
+negative peaks asks for no negative levels at all (older matplotlib turned
+such a request into a warning and a stray contour at the data minimum; the
+same could already happen for the positive levels of an all-negative map).
+
+### Fixed: the spectrum list showed the previous spectrum's values
+
+Picking another spectrum in the list did not refresh the boxes beside it:
+Y scale, Y offset, X offset and the contour settings still showed the
+spectrum selected before, and one arrow click then applied that value (plus
+a step) to the newly selected spectrum. The boxes now follow the selection.
+The colour picker also opens on the spectrum's own colour instead of white.
+
+### Fixed: toolbar buttons out of step after Undo or Open Session
+
+Undoing a switch to Stacked left the Stacked button lit over an overlay, and
+opening a session did not update Overlay/Stacked or Grid. These buttons, and
+the new Pos/Neg/Both, are now re-read from the canvas after every Undo, Redo
+and Open Session.
+
+### Tests
+
+- New tests/test_contour_signs.py: the colour rules for every palette
+  colour, the negative ladder, drawing in each sign mode (including maps with
+  no peaks of one sign, with warnings as errors), names and keys, export,
+  undo, sessions old and new, the spectrum list, and the buttons.
+- The toolbar overflow check no longer counts the deliberately hidden 2D
+  buttons as overflowed; a new test checks that showing them shrinks the
+  toolbar before anything overflows.
+- Three tests left a window open (two canvas tests, and the main() test,
+  whose window is also made active); it then caught the mouse events of
+  test_copy_image's crosshair test, which failed in a full run and passed on
+  its own. They are closed now.
+- Release bundles are packed with one thread, so two builds of the same
+  tag give the same bytes again on a multi-core machine.
+
+1589 tests (67 new).
+
 ## 0.9.28 - 2026-11-06 (test build -- not published until confirmed)
 
 ### Fixed: Refresh All did not bring reprocessed data onto the plot

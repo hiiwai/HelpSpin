@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.28
+Version 0.9.29
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -149,6 +149,41 @@ spectrum, and follows the lane when you zoom. Drag a name to reposition it;
 Switch with the arrangement control. The frame is re-fitted on switching,
 because offsets that suit one layout rarely suit the other.
 
+### 2D maps: positive and negative contours
+
+A 2D spectrum is drawn as contours. **Overlay** superimposes the maps on one
+set of axes; **Stacked** puts each in its own panel, all sharing the same ppm
+axes. In the spectrum list, **Contours** sets how many levels are drawn,
+**Factor** the ratio between successive levels, and **Base σ** the lowest
+level as a multiple of the noise.
+
+Peaks of both signs are drawn. In 2D mode three toolbar buttons choose which:
+
+- **Pos** — positive contours only
+- **Neg** — negative contours only (CH₂ of an edited HSQC, folded peaks,
+  opposite-sign NOE/ROE cross-peaks)
+- **Both** — the default
+
+The negative levels mirror the positive ones: same lowest level, same factor,
+same count. The choice applies to every map on the canvas and is one Undo step.
+
+**Each spectrum has a colour pair.** Positive contours are drawn in the
+spectrum's colour, negative ones in its **complementary** colour (the
+opposite hue). Black and greys have no hue to turn, so they pair with red.
+Change the spectrum's colour and its negative colour follows.
+
+![Positive and negative contours, two spectra](docs/img/contours.png)
+
+With **Both**, every name on the plot is followed by a **+** and a **−** in the
+pair's two colours, so a reader can tell which lines are which. With **Pos**
+or **Neg** alone, the name is in the colour drawn.
+
+**Both colours are always visible.** A colour too pale to see as a thin line
+on white — Rainbow yellow, a light blue, or the complement of a strong blue,
+which is yellow — is darkened, keeping its hue, until it has at least 3:1
+contrast with the white background. Colours that are already visible are drawn
+exactly as chosen.
+
 ---
 
 ## 5. Adjusting a spectrum
@@ -203,6 +238,15 @@ You can shift up to half a spectrum width in either direction.
 Colour, line width and line style are per-spectrum, in the spectrum list.
 Defaults come from the slot palette in Preferences, so the first spectrum you
 open always looks the same way.
+
+In 2D the button reads **Pos colour**, and **Neg colour** appears under it.
+**Neg colour → Choose…** picks a spectrum's negative colour yourself;
+**Neg colour → Automatic** returns it to the complement of its colour. Each
+button shows a small swatch of the colour as drawn. Choosing a new palette or
+new slot colours in Preferences returns every pair to automatic.
+
+The boxes in the spectrum list always show the values of the spectrum
+selected in the list; click another spectrum and they change with it.
 
 ---
 
@@ -311,6 +355,10 @@ session cannot find it — keep the data root stable, or re-add the root.
 
 Restoring clears the undo history, so an opened session cannot be undone into
 the state that preceded it.
+
+A session keeps the **Pos / Neg / Both** choice and any negative colours you
+chose. A session saved before 0.9.29 opens with **Pos**, because that version
+drew only positive contours — the session shows what it showed then.
 
 ---
 

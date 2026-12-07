@@ -9,6 +9,7 @@ visibility, colour, and removal, which otherwise have nowhere to live.
 from __future__ import annotations
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
@@ -18,12 +19,15 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+
+from ..domain.contour_colours import contour_pair
 
 
 class SpectrumListPanel(QWidget):
@@ -44,10 +48,19 @@ class SpectrumListPanel(QWidget):
     contourFactorChanged = Signal(int, float)    # index, ratio between levels
     contourBaseChanged = Signal(int, float)      # index, lowest level in sigma
     colorChangeRequested = Signal(int, str)   # index, "#rrggbb"
+    # Negative-contour colour of a 2D spectrum: "#rrggbb", or "" to return to
+    # automatic (the complement of its colour).
+    negativeColorChangeRequested = Signal(int, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._updating = False   # guards against feedback loops while syncing
+        # The selected trace's own colours, so the colour pickers open on
+        # them rather than on white: (colour, explicit negative colour or None).
+        self._current_colours: tuple[str, str | None] = ("#000000", None)
+        # The traces of the last rebuild, so picking a row can fill the
+        # per-spectrum boxes without a rebuild. See _sync_controls.
+        self._traces: list = []
 
         self._list = QListWidget()
         # Extended so two spectra can be picked for a difference.
@@ -109,6 +122,25 @@ class SpectrumListPanel(QWidget):
 
         self._color_button = QPushButton("Colour")
         self._color_button.clicked.connect(self._on_color_clicked)
+
+        # 2D only: the colour of the negative contours. A menu rather than a
+        # plain picker, because "go back to automatic" (the complement of the
+        # spectrum's colour, which then follows that colour) is a choice a
+        # colour dialog cannot express.
+        self._neg_color_button = QPushButton("Neg colour")
+        self._neg_color_button.setToolTip(
+            "Colour of the selected spectrum's NEGATIVE contours.\n"
+            "Automatic: the complement of its colour, darkened if needed\n"
+            "so it stays visible on white."
+        )
+        neg_menu = QMenu(self._neg_color_button)
+        self._neg_choose_action = neg_menu.addAction(
+            "Choose\u2026", self._on_neg_color_clicked
+        )
+        self._neg_auto_action = neg_menu.addAction(
+            "Automatic (complement of colour)", self._on_neg_color_automatic
+        )
+        self._neg_color_button.setMenu(neg_menu)
 
         self._bottom_button = QPushButton("To bottom")
         self._bottom_button.setToolTip(
@@ -208,10 +240,12 @@ class SpectrumListPanel(QWidget):
         button_grid = QGridLayout()
         button_grid.setHorizontalSpacing(4)
         button_grid.setVerticalSpacing(4)
+        # Neg colour goes LAST so the 1D layout is unchanged; in 2D it lands
+        # directly under Colour, so the two colours of a pair sit together.
         for i, button in enumerate((
             self._subtract_button, self._add_button,
             self._bottom_button, self._color_button,
-            self._remove_button,
+            self._remove_button, self._neg_color_button,
         )):
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -260,6 +294,7 @@ class SpectrumListPanel(QWidget):
             # wholesale used to drop it, so picking a second spectrum silently
             # deselected the first and Subtract never saw two.
             previous = {i.row() for i in self._list.selectedIndexes()}
+            self._traces = list(traces)
             self._list.clear()
             for trace in traces:
                 # A shifted spectrum says so, in the list. An x offset moves
@@ -294,50 +329,96 @@ class SpectrumListPanel(QWidget):
                     selected_index, QItemSelectionModel.SelectCurrent
                     if not previous else QItemSelectionModel.Select
                 )
-                self._scale_spin.setValue(traces[selected_index].y_scale)
-                trace = traces[selected_index]
-                # Step sized from the trace's own amplitude: a fixed step of
-                # 1.0 is meaningless against intensities of ~1e9, making the
-                # spin arrows useless.
-                data = getattr(trace, "intensity", None)
-                if data is not None and getattr(data, "size", 0):
-                    import numpy as _np
-                    span = float(_np.nanmax(data)) - float(_np.nanmin(data))
-                    if _np.isfinite(span) and span > 0:
-                        # One arrow click nudges by 2% of the spectrum's own
-                        # height -- a visible but small move. The previous step
-                        # of 5% of the RAW span came to ~1e9 for a 2e10
-                        # spectrum, so a single click threw the trace billions
-                        # of units and clean off the canvas (the reported
-                        # "peak disappeared").
-                        self._offset_spin.setSingleStep(span * 0.02)
-                        # The offset cannot exceed a few spectrum-heights.
-                        # Beyond that it is never what the user wants -- it just
-                        # ejects the trace -- and an unbounded range is what let
-                        # a fat-fingered value like -3.4e10 be entered at all.
-                        limit = span * 5.0
-                        self._offset_spin.setRange(-limit, limit)
-                self._offset_spin.setValue(getattr(trace, "y_offset", 0.0))
-                # Step and bound the ppm shift from the spectrum's own width.
-                # A fixed range would be wrong in both directions: 100 ppm is
-                # absurd for a 1H spectrum spanning 12, and far too small for
-                # 13C spanning 200.
-                ppm = getattr(trace, "ppm", None)
-                if ppm is not None and getattr(ppm, "size", 0):
-                    import numpy as _np
-                    width = abs(float(_np.nanmax(ppm)) - float(_np.nanmin(ppm)))
-                    if _np.isfinite(width) and width > 0:
-                        self._x_offset_spin.setSingleStep(width * 0.002)
-                        # Half a spectrum width. Beyond that the trace is
-                        # mostly off the plot and the number is no longer a
-                        # correction, it is a mistake.
-                        self._x_offset_spin.setRange(-width * 0.5, width * 0.5)
-                self._x_offset_spin.setValue(getattr(trace, "x_offset", 0.0))
-                self._set_controls_enabled(True)
+                self._sync_controls(traces[selected_index])
             else:
+                self._show_colours(None)
                 self._set_controls_enabled(False)
         finally:
             self._updating = False
+
+    def _sync_controls(self, trace) -> None:
+        """Fill every per-spectrum box from ONE spectrum: the selected one.
+
+        Called on every rebuild AND when the user picks another row. Until
+        0.9.29 only the rebuild did it, and picking a row does not rebuild
+        (that would wipe a multi-selection), so after clicking a second
+        spectrum the boxes still showed the FIRST one's scale, offsets and
+        contour settings -- and one arrow click then applied the first
+        spectrum's value, plus a step, to the second. Caller holds
+        _updating, so filling the boxes emits nothing back.
+        """
+        self._scale_spin.setValue(trace.y_scale)
+        # Step sized from the trace's own amplitude: a fixed step of
+        # 1.0 is meaningless against intensities of ~1e9, making the
+        # spin arrows useless.
+        data = getattr(trace, "intensity", None)
+        if data is not None and getattr(data, "size", 0):
+            import numpy as _np
+            span = float(_np.nanmax(data)) - float(_np.nanmin(data))
+            if _np.isfinite(span) and span > 0:
+                # One arrow click nudges by 2% of the spectrum's own
+                # height -- a visible but small move. The previous step
+                # of 5% of the RAW span came to ~1e9 for a 2e10
+                # spectrum, so a single click threw the trace billions
+                # of units and clean off the canvas (the reported
+                # "peak disappeared").
+                self._offset_spin.setSingleStep(span * 0.02)
+                # The offset cannot exceed a few spectrum-heights.
+                # Beyond that it is never what the user wants -- it just
+                # ejects the trace -- and an unbounded range is what let
+                # a fat-fingered value like -3.4e10 be entered at all.
+                limit = span * 5.0
+                self._offset_spin.setRange(-limit, limit)
+        self._offset_spin.setValue(getattr(trace, "y_offset", 0.0))
+        # Step and bound the ppm shift from the spectrum's own width.
+        # A fixed range would be wrong in both directions: 100 ppm is
+        # absurd for a 1H spectrum spanning 12, and far too small for
+        # 13C spanning 200.
+        ppm = getattr(trace, "ppm", None)
+        if ppm is not None and getattr(ppm, "size", 0):
+            import numpy as _np
+            width = abs(float(_np.nanmax(ppm)) - float(_np.nanmin(ppm)))
+            if _np.isfinite(width) and width > 0:
+                self._x_offset_spin.setSingleStep(width * 0.002)
+                # Half a spectrum width. Beyond that the trace is
+                # mostly off the plot and the number is no longer a
+                # correction, it is a mistake.
+                self._x_offset_spin.setRange(-width * 0.5, width * 0.5)
+        self._x_offset_spin.setValue(getattr(trace, "x_offset", 0.0))
+        # The contour boxes show THIS spectrum's settings. They used
+        # to keep whatever was last typed, so selecting a second map
+        # showed the first one's values, and the next arrow click
+        # applied them to the wrong spectrum.
+        if getattr(trace, "is_2d", False):
+            self._levels_spin.setValue(int(trace.contour_levels))
+            self._factor_spin.setValue(float(trace.contour_factor))
+            self._base_spin.setValue(float(trace.contour_base_sigma))
+        self._show_colours(trace)
+        self._set_controls_enabled(True)
+        # A 1D spectrum in a 2D canvas has no negative contours to colour.
+        self._neg_color_button.setEnabled(bool(getattr(trace, "is_2d", False)))
+
+    def _show_colours(self, trace) -> None:
+        """Swatches of the selected 2D spectrum's colour pair on its two
+        buttons -- the colours as DRAWN, so what the button shows is what the
+        plot shows. Nothing for a 1D spectrum or no selection."""
+        if trace is None:
+            self._current_colours = ("#000000", None)
+            self._color_button.setIcon(QIcon())
+            self._neg_color_button.setIcon(QIcon())
+            return
+        colour = _qcolor(trace.color).name()
+        explicit = getattr(trace, "color_negative", None)
+        self._current_colours = (colour, explicit)
+        if not getattr(trace, "is_2d", False):
+            self._color_button.setIcon(QIcon())
+            self._neg_color_button.setIcon(QIcon())
+            return
+        drawn_pos, drawn_neg = contour_pair(
+            colour, _qcolor(explicit).name() if explicit else None
+        )
+        self._color_button.setIcon(_swatch(drawn_pos))
+        self._neg_color_button.setIcon(_swatch(drawn_neg))
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         self._scale_spin.setEnabled(enabled)
@@ -346,6 +427,7 @@ class SpectrumListPanel(QWidget):
         self._label_dx.setEnabled(enabled)
         self._label_dy.setEnabled(enabled)
         self._color_button.setEnabled(enabled)
+        self._neg_color_button.setEnabled(enabled)
         self._remove_button.setEnabled(enabled)
         self._bottom_button.setEnabled(enabled)
 
@@ -354,6 +436,12 @@ class SpectrumListPanel(QWidget):
     def _on_row_changed(self, row: int) -> None:
         if self._updating:
             return
+        if 0 <= row < len(self._traces):
+            self._updating = True
+            try:
+                self._sync_controls(self._traces[row])
+            finally:
+                self._updating = False
         self.selectionChanged.emit(row)
 
     def _on_item_changed(self, item: QListWidgetItem) -> None:
@@ -387,9 +475,25 @@ class SpectrumListPanel(QWidget):
         row = self._list.currentRow()
         if row < 0:
             return
-        color = QColorDialog.getColor()
+        # Opens on the spectrum's own colour, not on white.
+        color = QColorDialog.getColor(_qcolor(self._current_colours[0]), self)
         if color.isValid():
             self.colorChangeRequested.emit(row, color.name())
+
+    def _on_neg_color_clicked(self) -> None:
+        row = self._list.currentRow()
+        if row < 0:
+            return
+        colour, explicit = self._current_colours
+        start = explicit or contour_pair(colour)[1]
+        chosen = QColorDialog.getColor(_qcolor(start), self)
+        if chosen.isValid():
+            self.negativeColorChangeRequested.emit(row, chosen.name())
+
+    def _on_neg_color_automatic(self) -> None:
+        row = self._list.currentRow()
+        if row >= 0:
+            self.negativeColorChangeRequested.emit(row, "")
 
     def _emit_contour(self, signal, value) -> None:
         if self._updating:
@@ -403,9 +507,17 @@ class SpectrumListPanel(QWidget):
         two_d = mode == "2D"
         for widget in (
             self._levels_spin, self._factor_spin, self._base_spin,
-            *self._contour_labels,
+            *self._contour_labels, self._neg_color_button,
         ):
             widget.setVisible(two_d)
+        # In 2D a spectrum has two colours, so the plain one says which.
+        self._color_button.setText("Pos colour" if two_d else "Colour")
+        self._color_button.setToolTip(
+            "Colour of the selected spectrum's POSITIVE contours.\n"
+            "Its negative contours follow it (complement) unless set\n"
+            "with Neg colour."
+            if two_d else "Colour of the selected spectrum"
+        )
 
     def _on_label_offset_changed(self, _value: float) -> None:
         if self._updating:
@@ -451,6 +563,13 @@ class SpectrumListPanel(QWidget):
         row = self._list.currentRow()
         if row >= 0:
             self.removeRequested.emit(row)
+
+
+def _swatch(colour: str) -> QIcon:
+    """A small filled square of one colour, for a button icon."""
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(_qcolor(colour))
+    return QIcon(pixmap)
 
 
 def _qcolor(name: str):

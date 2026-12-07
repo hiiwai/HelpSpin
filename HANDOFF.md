@@ -315,9 +315,10 @@ limit again; anything that grows faster than linearly must be fixed first.
 - **Overlay superimposes, Stacked puts maps side by side.** Both drew panels
   until 0.4.9, which made superimposing impossible -- and superimposing is how
   chemical-shift perturbation is read. Do not "simplify" this back.
-- Superimposed maps carry corner labels in their trace colour; panels carry
-  titles. A 1D trace always gets its own panel (intensity cannot share a ppm
-  vertical axis).
+- Superimposed maps carry corner labels; panels carry titles. Both are in the
+  colour drawn, followed by a +/- key in the pair's colours when both signs
+  are shown (see "2D contour signs and colour pairs (0.9.29)"). A 1D trace
+  always gets its own panel (intensity cannot share a ppm vertical axis).
 
 ### Y offset (stacked)
 - **Offset is a pure translation. It must NEVER clear _y_limits.** Re-fitting
@@ -945,3 +946,35 @@ Rules: macOS style only; build the proxy from the style NAME (passing
 `QApplication.style()` transfers ownership and re-routes every widget's
 style); parent it to the window after the toolbar so it outlives the buttons.
 
+## 2D contour signs and colour pairs (0.9.29)
+
+- **Negative levels mirror the positive ladder** (`contour_levels_for`):
+  same MAD floor, factor and count. Only levels strictly inside the data
+  range are passed to `ax.contour`; an empty list means no call. Older
+  matplotlib answered an all-unreachable list with a warning plus a stray
+  contour at zmin -- do not drop the filter.
+- **Sign is canvas-wide** (`CONTOUR_BOTH/POSITIVE/NEGATIVE`), undoable like
+  the arrangement, in the snapshot and the session. A session WITHOUT
+  `contour_sign` is pre-0.9.29 and restores as POSITIVE (what it showed);
+  the default for a fresh canvas is BOTH. Keep those two separate.
+- **Colour rules live in `domain/contour_colours.py`** (stdlib only):
+  negative = complement (hue + 180 deg) unless `Trace.color_negative` is set;
+  achromatic positives pair with red; every DRAWN contour colour is darkened
+  to >= 3:1 contrast on white, keeping hue. Never lightened, and a colour
+  already visible is drawn unchanged. Applies to 2D contours only.
+- `color_negative` None = automatic, so the pair follows a colour change.
+  `set_palette` / `apply_styles` reset it to None with the new slot colour.
+- `matplotlib`'s "dash negative levels of a one-colour contour" rule is
+  bypassed on purpose by passing `linestyles` explicitly: sign is carried by
+  colour, line style stays the user's.
+- The +/- key is two annotations anchored to the name artist
+  (`xycoords=<Text>`), so it follows the name and lays out in tight-bbox
+  exports. The name itself stays a separate Text with exactly the label.
+- **Toolbar**: Pos/Neg/Both and their two separators are visible in 2D mode
+  only (`_show_sign_buttons` from `_on_mode_changed`); ToolbarFitter re-fits
+  on the visibility change. `_sync_view_buttons` re-reads arrangement, sign
+  and grid from the canvas on `viewChanged` (undo/redo) and after Open
+  Session -- any new canvas-mirroring button belongs in it.
+- **Spectrum list**: `_sync_controls(trace)` fills every per-spectrum box and
+  runs on rebuild AND on row change (a row change does not rebuild, to keep
+  multi-selection). Any new per-spectrum box must be filled there.

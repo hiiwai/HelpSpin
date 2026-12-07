@@ -42,10 +42,12 @@ def test_main_calls_raise_and_activate_to_avoid_the_macos_hidden_window_trap(
     import helspin.__main__ as main_module
 
     calls = []
+    windows = []
 
     class TrackedWindow(main_module.MainWindow):
         def show(self):
             calls.append("show")
+            windows.append(self)
             super().show()
 
         def raise_(self):
@@ -62,7 +64,15 @@ def test_main_calls_raise_and_activate_to_avoid_the_macos_hidden_window_trap(
     app = main_module.QApplication.instance()
     monkeypatch.setattr(app, "exec", lambda: 0)  # never actually block
 
-    main_module.main()
+    try:
+        main_module.main()
+    finally:
+        # main() leaves its window shown AND active. Left open, it took the
+        # mouse events of a later test's canvas (test_copy_image's crosshair
+        # test failed after this one, passed on its own).
+        for window in windows:
+            window.close()
+            window.deleteLater()
     assert calls == ["show", "raise_", "activateWindow"]
 
 

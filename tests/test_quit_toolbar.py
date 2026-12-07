@@ -61,11 +61,16 @@ def _ext_visible(toolbar) -> bool:
 
 
 def _hidden_main_actions(window):
+    """Actions pushed into the overflow: meant to show, but not on screen.
+
+    An action hidden ON PURPOSE (setVisible(False)) is not overflow -- the
+    2D-only Pos / Neg / Both buttons are hidden that way in 1D mode.
+    """
     tb = window._toolbar
     return [
         a.text()
         for a in tb.actions()
-        if a.text() and not tb.widgetForAction(a).isVisible()
+        if a.text() and a.isVisible() and not tb.widgetForAction(a).isVisible()
     ]
 
 
@@ -250,6 +255,31 @@ def test_main_toolbar_shrinks_before_it_overflows(window):
         assert not _ext_visible(window._toolbar)
         assert _hidden_main_actions(window) == []
         _assert_quit_pinned(window)
+
+
+def test_2d_sign_buttons_shrink_the_toolbar_before_overflowing(window):
+    """Pos / Neg / Both appear in 2D mode and widen the toolbar; the fitter
+    must re-measure and shrink, not push buttons into the overflow."""
+    fitter = window._toolbar_fitter
+    quit_w = window._quit_toolbar.sizeHint().width()
+    one_d = fitter.natural_widths()
+    window._show_sign_buttons(True)
+    _settle()
+    two_d = fitter.natural_widths()
+    assert two_d[0] > one_d[0], "the 2D buttons take room"
+
+    _at(window, two_d[0] + quit_w)
+    assert fitter.level() == 0
+    assert _hidden_main_actions(window) == []
+    _at(window, two_d[0] + quit_w - 1)
+    assert fitter.level() >= 1
+    assert not _ext_visible(window._toolbar)
+    assert _hidden_main_actions(window) == []
+    _assert_quit_pinned(window)
+
+    window._show_sign_buttons(False)
+    _settle()
+    assert fitter.natural_widths() == one_d
 
 
 def test_overflow_is_the_last_resort_and_never_takes_quit(window):

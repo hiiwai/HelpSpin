@@ -26,6 +26,7 @@ from matplotlib.patches import Rectangle
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
 
+from ..domain.contour_colours import contour_pair
 from ..domain.project import DEFAULT_PALETTE as PALETTE
 from .dataset_model import MIME_DATASET
 from .figure_export import EXPORT_FILTERS, copy_figure_to_clipboard, save_figure
@@ -62,6 +63,20 @@ LINE_STYLES = {
     "Dotted": ":",
     "Dash-dot": "-.",
 }
+
+
+def _hex_colour(color) -> str:
+    """Any matplotlib colour ('red', '#abc', (r, g, b)) as '#rrggbb'.
+
+    The contour-pair rules work on hex; a colour matplotlib cannot read is
+    passed through unchanged and left for matplotlib to report.
+    """
+    try:
+        from matplotlib.colors import to_hex
+
+        return to_hex(color)
+    except (ValueError, TypeError):
+        return color
 
 
 def _palette() -> list[str]:
@@ -138,6 +153,10 @@ class Trace:
     # Multiple of the noise estimate for the LOWEST contour. Below ~3 the
     # plot fills with noise contours.
     contour_base_sigma: float = 4.0
+    # Colour of the NEGATIVE contours, or None for automatic: the complement
+    # of ``color``, so the pair follows a colour change. Set only when the
+    # user picks one explicitly. See domain/contour_colours.py.
+    color_negative: str | None = None
     # Label position in AXES fractions, so dragging a name moves it and it
     # still does not drift when the spectrum is rescaled.
     label_pos: tuple[float, float] | None = None
@@ -384,6 +403,13 @@ class SpectrumCanvas(QWidget):
     ARRANGEMENT_OVERLAY = "overlay"
     ARRANGEMENT_STACKED = "stacked"
 
+    # Which contour signs 2D maps draw. One setting for the whole canvas,
+    # driven by the Pos / Neg / Both toolbar buttons.
+    CONTOUR_BOTH = "both"
+    CONTOUR_POSITIVE = "positive"
+    CONTOUR_NEGATIVE = "negative"
+    CONTOUR_SIGNS = (CONTOUR_BOTH, CONTOUR_POSITIVE, CONTOUR_NEGATIVE)
+
     def __init__(self, reader=None, pool: QThreadPool | None = None, parent=None):
         super().__init__(parent)
         if reader is None:
@@ -445,6 +471,11 @@ class SpectrumCanvas(QWidget):
         # figure whose caption names the spectra, and for a crowded 2D map
         # where the names sit over the data.
         self._labels_visible = True
+        # Positive AND negative contours by default: a negative peak (an
+        # edited-HSQC CH2, a folded peak, a difference map) that is simply not
+        # drawn is indistinguishable from no peak at all. Until 0.9.29 only
+        # positive levels existed, so negative peaks were invisible.
+        self._contour_sign = self.CONTOUR_BOTH
         self._undo: list = []
         self._redo: list = []
         self._last_undo_key = None
@@ -829,9 +860,11 @@ class SpectrumCanvas(QWidget):
         return {
             "traces": [
                 (t, t.y_scale, t.y_offset, t.x_offset, t.visible, t.color,
-                 t.line_width, t.line_style, t.label_pos, t.label_offset)
+                 t.line_width, t.line_style, t.label_pos, t.label_offset,
+                 t.color_negative)
                 for t in self._traces
             ],
+            "contour_sign": self._contour_sign,
             "ppm": self._ppm_range,
             "f1": self._f1_range,
             "f2": self._f2_range,
@@ -846,11 +879,12 @@ class SpectrumCanvas(QWidget):
     def _apply_snapshot(self, snap: dict) -> None:
         self._traces = [entry[0] for entry in snap["traces"]]
         for (trace, scale, offset, x_offset, visible, color, width, style,
-             label_pos, label_offset) in snap["traces"]:
+             label_pos, label_offset, color_negative) in snap["traces"]:
             trace.y_scale, trace.y_offset, trace.visible = scale, offset, visible
             trace.x_offset = x_offset
             trace.color, trace.line_width, trace.line_style = color, width, style
             trace.label_pos, trace.label_offset = label_pos, label_offset
+            trace.color_negative = color_negative
         self._ppm_range = snap["ppm"]
         self._f1_range = snap["f1"]
         self._f2_range = snap["f2"]
@@ -864,6 +898,7 @@ class SpectrumCanvas(QWidget):
         self._stack_step = snap["stack_step"]
         # .get with a default, for snapshots taken before this existed.
         self._stack_gain = snap.get("stack_gain", 1.0)
+        self._contour_sign = snap.get("contour_sign", self._contour_sign)
         self._redraw()
         self.tracesChanged.emit()
         self.viewChanged.emit()
@@ -1317,6 +1352,9 @@ class SpectrumCanvas(QWidget):
         self._palette_override = list(colors)
         for i, trace in enumerate(self._traces):
             trace.color = colors[i % len(colors)]
+            # The pair follows the new colour: an explicit negative colour
+            # chosen against the OLD one would no longer be its partner.
+            trace.color_negative = None
         self._redraw()
         self.tracesChanged.emit()
 
@@ -1839,12 +1877,13 @@ class SpectrumCanvas(QWidget):
         # named in the corner in its own colour -- the same device the 1D
         # overlay uses, and for the same reason.
         for row, trace in enumerate(maps if self._labels_visible else []):
-            self._axes.text(
+            name = self._axes.text(
                 0.01, 0.99 - row * 0.045, trace.label,
                 transform=self._axes.transAxes,
-                ha="left", va="top", color=trace.color,
+                ha="left", va="top", color=self._name_colour_2d(trace),
                 fontsize=8 * self._label_scale,
             )
+            self._add_sign_key(self._axes, name, trace, 8 * self._label_scale)
 
         if one_d_axes is not None:
             one_d_axes.set_facecolor("white")
@@ -1890,9 +1929,11 @@ class SpectrumCanvas(QWidget):
         for ax, trace in zip(axes_list, panels):
             ax.set_facecolor("white")
             self._draw_contours(ax, trace)
-            ax.set_title(
-                trace.label, fontsize=8 * self._label_scale, color=trace.color
+            title = ax.set_title(
+                trace.label, fontsize=8 * self._label_scale,
+                color=self._name_colour_2d(trace),
             )
+            self._add_sign_key(ax, title, trace, 8 * self._label_scale)
             ax.set_xlabel("F2 (ppm)")
             if self._show_grid:
                 self._apply_grid(ax)
@@ -1927,20 +1968,32 @@ class SpectrumCanvas(QWidget):
         self._figure.tight_layout(rect=(0, 0, self.RIGHT_MARGIN, 1))
         self._canvas.draw_idle()
 
-    def _draw_contours(self, ax, trace) -> None:
-        """Contour levels on a geometric ladder from a noise-based floor.
+    def contour_levels_for(self, trace) -> tuple[list, list]:
+        """(positive, negative) contour levels for one 2D spectrum.
 
-        NMR peaks span orders of magnitude, so evenly spaced levels either
-        drown the plot in noise contours or show only the tallest peak. A
-        geometric series starting just above the noise is what NMR displays
-        use; y_scale doubles as the usual "contour level" control.
+        A geometric ladder from a noise-based floor: NMR peaks span orders of
+        magnitude, so evenly spaced levels either drown the plot in noise
+        contours or show only the tallest peak. A geometric series starting
+        just above the noise is what NMR displays use; y_scale doubles as the
+        usual "contour level" control.
+
+        The negative ladder is the positive one mirrored through zero -- same
+        floor, same factor, same count -- so a negative peak of the same size
+        as a positive one gets the same number of rings. The noise estimate
+        (MAD) is symmetric about the median, so one floor serves both signs.
+
+        Only levels strictly INSIDE the data range are returned. A level no
+        data reaches draws nothing, and older matplotlib answered a list of
+        nothing-but-unreachable levels with a warning and a stray contour at
+        the data minimum -- which is what a map with no negative peaks would
+        otherwise ask for on every redraw.
         """
         data = trace.matrix
         if data is None or data.size == 0:
-            return
+            return [], []
         finite = data[np.isfinite(data)]
         if finite.size == 0:
-            return
+            return [], []
         median = float(np.median(finite))
         mad = float(np.median(np.abs(finite - median))) * 1.4826
         sigma = mad if mad > 0 else float(np.nanstd(finite))
@@ -1954,17 +2007,105 @@ class SpectrumCanvas(QWidget):
         if not np.isfinite(ratio) or ratio <= 1.0:
             # A factor of 1 or less would repeat the same level forever.
             ratio = 1.3
-        levels = sorted({
+        ladder = sorted({
             float(base * (ratio ** i)) for i in range(n)
             if np.isfinite(base * (ratio ** i))
         })
-        if len(levels) < 2:
+        low, high = float(np.min(finite)), float(np.max(finite))
+        positive = [v for v in ladder if low < v < high]
+        negative = sorted(-v for v in ladder if low < -v < high)
+        return positive, negative
+
+    def contour_colours(self, trace) -> tuple[str, str]:
+        """(positive, negative) colours a 2D spectrum is DRAWN in.
+
+        The negative one is the complement of the trace colour unless the
+        user chose one; both are darkened if needed so neither vanishes on
+        the white plot. See domain/contour_colours.py.
+        """
+        return contour_pair(_hex_colour(trace.color),
+                            _hex_colour(trace.color_negative)
+                            if trace.color_negative else None)
+
+    def contour_sign(self) -> str:
+        return self._contour_sign
+
+    def set_contour_sign(self, sign: str) -> None:
+        """Positive contours only, negative only, or both. Undoable, like the
+        arrangement: it is a choice about how the figure looks."""
+        if sign not in self.CONTOUR_SIGNS or sign == self._contour_sign:
             return
-        ax.contour(
-            trace.ppm_f2, trace.ppm_f1, data,
-            levels=levels, colors=trace.color,
-            linewidths=trace.line_width, linestyles=trace.line_style,
-            alpha=self._opacity,
+        self.push_undo()
+        self._contour_sign = sign
+        self._redraw()
+
+    def set_negative_color(self, index: int, color: str | None) -> None:
+        """Explicit colour for one spectrum's negative contours.
+
+        None (or "") returns it to automatic -- the complement of the
+        spectrum's colour -- so the pair follows that colour again.
+        """
+        if not (0 <= index < len(self._traces)):
+            return
+        self._traces[index].color_negative = color or None
+        self._redraw()
+        self.tracesChanged.emit()
+
+    def _draws_positive(self) -> bool:
+        return self._contour_sign in (self.CONTOUR_BOTH, self.CONTOUR_POSITIVE)
+
+    def _draws_negative(self) -> bool:
+        return self._contour_sign in (self.CONTOUR_BOTH, self.CONTOUR_NEGATIVE)
+
+    def _draw_contours(self, ax, trace) -> None:
+        """One 2D spectrum's contours: positive and/or negative, each in its
+        own colour of the pair."""
+        positive, negative = self.contour_levels_for(trace)
+        colour_pos, colour_neg = self.contour_colours(trace)
+        for levels, colour, wanted in (
+            (positive, colour_pos, self._draws_positive()),
+            (negative, colour_neg, self._draws_negative()),
+        ):
+            if not wanted or not levels:
+                continue
+            # linestyles is passed explicitly, so matplotlib's own habit of
+            # dashing negative levels of a one-colour contour does not apply:
+            # the sign is carried by colour, and the line style stays the
+            # user's.
+            ax.contour(
+                trace.ppm_f2, trace.ppm_f1, trace.matrix,
+                levels=levels, colors=colour,
+                linewidths=trace.line_width, linestyles=trace.line_style,
+                alpha=self._opacity,
+            )
+
+    def _name_colour_2d(self, trace) -> str:
+        """Colour of a 2D spectrum's name: the colour of what is drawn."""
+        colour_pos, colour_neg = self.contour_colours(trace)
+        if self._contour_sign == self.CONTOUR_NEGATIVE:
+            return colour_neg
+        return colour_pos
+
+    def _add_sign_key(self, ax, anchor, trace, fontsize: float) -> None:
+        """'+' and '\u2212' in the pair's two colours, just after a 2D name.
+
+        Only with both signs drawn: then one name colour cannot say which
+        lines are which, and this key does, on the figure itself. Anchored to
+        the name's own extent (annotation coordinates relative to an artist),
+        so it follows the name wherever the name is drawn or dragged.
+        """
+        if self._contour_sign != self.CONTOUR_BOTH:
+            return
+        colour_pos, colour_neg = self.contour_colours(trace)
+        plus = ax.annotate(
+            "+", xy=(1.0, 0.0), xycoords=anchor, xytext=(4, 0),
+            textcoords="offset points", ha="left", va="bottom",
+            color=colour_pos, fontsize=fontsize, fontweight="bold",
+        )
+        ax.annotate(
+            "\u2212", xy=(1.0, 0.0), xycoords=plus, xytext=(2, 0),
+            textcoords="offset points", ha="left", va="bottom",
+            color=colour_neg, fontsize=fontsize, fontweight="bold",
         )
 
     def _stacked_frame(self, visible, offset_step: float):
@@ -2897,9 +3038,12 @@ class SpectrumCanvas(QWidget):
                     "contour_levels": t.contour_levels,
                     "contour_factor": t.contour_factor,
                     "contour_base_sigma": t.contour_base_sigma,
+                    # None = automatic complement of "color".
+                    "color_negative": t.color_negative,
                 }
                 for t in self._traces
             ],
+            "contour_sign": self._contour_sign,
         }
 
     def restore_session(self, state: dict) -> list:
@@ -2975,6 +3119,10 @@ class SpectrumCanvas(QWidget):
             trace.contour_levels = int(entry.get("contour_levels", 12))
             trace.contour_factor = float(entry.get("contour_factor", 1.3))
             trace.contour_base_sigma = float(entry.get("contour_base_sigma", 4.0))
+            negative = entry.get("color_negative")
+            trace.color_negative = (
+                negative if isinstance(negative, str) and negative else None
+            )
             slots[position] = trace
 
         for position, entry in derived:
@@ -3029,6 +3177,14 @@ class SpectrumCanvas(QWidget):
         self._grid_spacing_y = state.get("grid_spacing_y")
         self._x_decimals = state.get("x_decimals")
         self._label_scale = float(state.get("label_scale", 1.0))
+        # A session written before 0.9.29 has no contour_sign, and it was made
+        # when only POSITIVE contours existed -- so "positive" is the faithful
+        # reading of it, not today's default. An unknown value is treated the
+        # same way rather than refusing the whole session.
+        sign = state.get("contour_sign", self.CONTOUR_POSITIVE)
+        self._contour_sign = (
+            sign if sign in self.CONTOUR_SIGNS else self.CONTOUR_POSITIVE
+        )
         index = state.get("selected_index")
         self._selected_index = (
             index if isinstance(index, int) and 0 <= index < len(self._traces)
@@ -3256,6 +3412,8 @@ class SpectrumCanvas(QWidget):
         for i, trace in enumerate(self._traces):
             slot = self._slot_styles[i % len(self._slot_styles)]
             trace.color = slot["color"]
+            # See set_palette: the negative colour follows the new one.
+            trace.color_negative = None
             trace.line_style = slot["style"]
             trace.line_width = slot["width"]
         self._redraw()

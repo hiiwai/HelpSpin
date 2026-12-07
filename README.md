@@ -5,7 +5,8 @@ developed under the working name VertaaNMR.
 
 **Status: working tool.** Browse a data root, open 1D and 2D spectra,
 overlay or stack them, adjust scale and position per spectrum, zoom either
-axis, and export a publication figure. Sessions save and restore; every
+axis, and export a publication figure. 2D maps show positive and negative
+contours (Pos / Neg / Both), each spectrum in a complementary colour pair. Sessions save and restore; every
 adjustment is undoable.
 
 ```
@@ -224,6 +225,7 @@ Reports, per experiment, whether a plottable spectrum is present.
 | `domain/project.py` | slots, blocks, boxes, link groups, labels, palette |
 | `domain/layout.py` | New Figure request → laid-out project; difference attachment |
 | `domain/overlay.py` | y-scaling modes, difference computation, k fitting |
+| `domain/contour_colours.py` | 2D colour pairs: complementary negative colour, visibility on white |
 | `domain/paths.py` | structural Bruker path resolution, paste parsing |
 | `domain/metadata.py` | barcode resolution, JCAMP stripping, title reading, label fields |
 | `domain/ports.py` | `SpectrumReader`/`FigureExporter` protocols, `DataRoot`, `SampleNamePattern` |

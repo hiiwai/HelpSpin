@@ -174,6 +174,9 @@ class MainWindow(QMainWindow):
         # or they show a range that is no longer displayed and the next Apply
         # jumps the view back.
         self._canvas.viewChanged.connect(self._sync_ranges_from_canvas)
+        # Undo/redo emit viewChanged after restoring a snapshot, which may
+        # change the arrangement or the contour signs as well as the ranges.
+        self._canvas.viewChanged.connect(self._sync_view_buttons)
         saved_styles = load_slot_styles()
         if saved_styles:
             self._canvas.apply_styles(saved_styles)
@@ -214,6 +217,9 @@ class MainWindow(QMainWindow):
         )
         self._spectrum_list.colorChangeRequested.connect(
             self._canvas.set_trace_color
+        )
+        self._spectrum_list.negativeColorChangeRequested.connect(
+            self._canvas.set_negative_color
         )
         self._spectrum_list.removeRequested.connect(self._on_remove_requested)
         self._spectrum_list.subtractRequested.connect(self._on_subtract)
@@ -302,6 +308,31 @@ class MainWindow(QMainWindow):
             "Turn off for a figure whose caption names them, or when the "
             "names sit over a crowded 2D map."
         )
+        # Which contour signs a 2D map shows: three buttons, exactly one lit,
+        # the same device as Overlay / Stacked. Shown only in 2D mode, where
+        # they mean something; a 1D canvas keeps the toolbar it always had.
+        self._sign_separator = toolbar.addSeparator()
+        self._sign_actions = {}
+        for sign, text, tip in (
+            (SpectrumCanvas.CONTOUR_POSITIVE, "Pos",
+             "2D: positive contours only"),
+            (SpectrumCanvas.CONTOUR_NEGATIVE, "Neg",
+             "2D: negative contours only"),
+            (SpectrumCanvas.CONTOUR_BOTH, "Both",
+             "2D: positive and negative contours, each spectrum in a\n"
+             "colour pair -- negative in the complement of its colour\n"
+             "(set it with Neg colour in the spectrum list)"),
+        ):
+            action = toolbar.addAction(
+                text, lambda checked=False, s=sign: self._use_contour_sign(s)
+            )
+            action.setCheckable(True)
+            action.setToolTip(tip)
+            self._sign_actions[sign] = action
+        # Closing separator belongs to the group too, so 1D has neither.
+        self._sign_separator_end = toolbar.addSeparator()
+        self._sync_contour_sign_buttons()
+        self._show_sign_buttons(False)
         clear_action = toolbar.addAction("Clear", self._clear_canvas)
         # Clear throws away every loaded spectrum, so it is marked out from
         # the adjustments beside it rather than looking like one of them.
@@ -533,6 +564,36 @@ class MainWindow(QMainWindow):
         self._overlay_action.setChecked(overlay)
         self._stacked_action.setChecked(not overlay)
 
+    def _use_contour_sign(self, sign: str) -> None:
+        self._canvas.set_contour_sign(sign)
+        self._sync_contour_sign_buttons()
+
+    def _sync_contour_sign_buttons(self) -> None:
+        """Exactly one of Pos / Neg / Both checked, matching the canvas."""
+        current = self._canvas.contour_sign()
+        for sign, action in self._sign_actions.items():
+            action.setChecked(sign == current)
+
+    def _show_sign_buttons(self, visible: bool) -> None:
+        self._sign_separator.setVisible(visible)
+        self._sign_separator_end.setVisible(visible)
+        for action in self._sign_actions.values():
+            action.setVisible(visible)
+
+    def _sync_view_buttons(self) -> None:
+        """Every on/off toolbar button that mirrors canvas state, re-read
+        from the canvas.
+
+        Needed wherever the canvas changes without the button being clicked:
+        Undo/Redo (which restore arrangement and contour signs) and opening a
+        session (which also restores the grid). Before 0.9.29 neither synced,
+        so after undoing a switch to Stacked the Stacked button stayed lit
+        over an overlay.
+        """
+        self._sync_arrangement_buttons()
+        self._sync_contour_sign_buttons()
+        self._grid_action.setChecked(self._canvas.grid_visible())
+
     def _toggle_grid(self) -> None:
         self._canvas.set_grid_visible(self._grid_action.isChecked())
 
@@ -591,6 +652,7 @@ class MainWindow(QMainWindow):
             return
         self._sync_spectrum_list()
         self._adjustment_bar.set_mode(self._canvas.mode())
+        self._sync_view_buttons()
         # The session's OWN range, not the full data bounds: the boxes must
         # show what the plot shows, or the next Apply jumps the view.
         self._sync_ranges_from_canvas()
@@ -783,6 +845,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_TITLE} {__version__}  \u2014  {mode} mode")
         self._adjustment_bar.set_mode(mode)
         self._spectrum_list.set_mode(mode)
+        self._show_sign_buttons(mode == "2D")
         if mode == "2D":
             f2 = self._canvas.f2_bounds()
             f1 = self._canvas.f1_bounds()
