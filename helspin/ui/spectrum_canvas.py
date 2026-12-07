@@ -79,6 +79,13 @@ def _hex_colour(color) -> str:
         return color
 
 
+def _slot_negative(slot: dict) -> str | None:
+    """A slot's 2D negative colour, or None for automatic (the complement).
+    Slots saved before 0.9.30 have no such key."""
+    value = slot.get("neg_color")
+    return value if isinstance(value, str) and value else None
+
+
 def _palette() -> list[str]:
     try:
         return list(PALETTE) or _FALLBACK_PALETTE
@@ -157,6 +164,11 @@ class Trace:
     # of ``color``, so the pair follows a colour change. Set only when the
     # user picks one explicitly. See domain/contour_colours.py.
     color_negative: str | None = None
+    # Whether this spectrum's negative contours are drawn at all, on top of
+    # the canvas-wide Pos / Neg / Both choice: Neg colour -> Not shown in the
+    # spectrum list. A spectrum with only artefacts below zero (t1 noise,
+    # a baseline offset) can hide them while another keeps its real ones.
+    show_negative: bool = True
     # Label position in AXES fractions, so dragging a name moves it and it
     # still does not drift when the spectrum is rescaled.
     label_pos: tuple[float, float] | None = None
@@ -861,7 +873,7 @@ class SpectrumCanvas(QWidget):
             "traces": [
                 (t, t.y_scale, t.y_offset, t.x_offset, t.visible, t.color,
                  t.line_width, t.line_style, t.label_pos, t.label_offset,
-                 t.color_negative)
+                 t.color_negative, t.show_negative)
                 for t in self._traces
             ],
             "contour_sign": self._contour_sign,
@@ -879,12 +891,14 @@ class SpectrumCanvas(QWidget):
     def _apply_snapshot(self, snap: dict) -> None:
         self._traces = [entry[0] for entry in snap["traces"]]
         for (trace, scale, offset, x_offset, visible, color, width, style,
-             label_pos, label_offset, color_negative) in snap["traces"]:
+             label_pos, label_offset, color_negative,
+             show_negative) in snap["traces"]:
             trace.y_scale, trace.y_offset, trace.visible = scale, offset, visible
             trace.x_offset = x_offset
             trace.color, trace.line_width, trace.line_style = color, width, style
             trace.label_pos, trace.label_offset = label_pos, label_offset
             trace.color_negative = color_negative
+            trace.show_negative = show_negative
         self._ppm_range = snap["ppm"]
         self._f1_range = snap["f1"]
         self._f2_range = snap["f2"]
@@ -1616,6 +1630,7 @@ class SpectrumCanvas(QWidget):
             ppm=np.asarray([]), intensity=np.asarray([]),
             color=slot["color"], line_width=slot["width"],
             line_style=slot["style"],
+            color_negative=_slot_negative(slot),
             is_2d=True,
             matrix=payload["matrix"],
             ppm_f1=payload["ppm_f1"],
@@ -2051,10 +2066,24 @@ class SpectrumCanvas(QWidget):
         self._redraw()
         self.tracesChanged.emit()
 
-    def _draws_positive(self) -> bool:
+    def set_negative_visible(self, index: int, shown: bool) -> None:
+        """Draw one spectrum's negative contours, or not.
+
+        Per spectrum, and on top of Pos / Neg / Both: negatives are drawn
+        only where the canvas setting AND the spectrum both allow them.
+        """
+        if not (0 <= index < len(self._traces)):
+            return
+        self._traces[index].show_negative = bool(shown)
+        self._redraw()
+        self.tracesChanged.emit()
+
+    def _draws_positive(self, trace=None) -> bool:
         return self._contour_sign in (self.CONTOUR_BOTH, self.CONTOUR_POSITIVE)
 
-    def _draws_negative(self) -> bool:
+    def _draws_negative(self, trace=None) -> bool:
+        if trace is not None and not getattr(trace, "show_negative", True):
+            return False
         return self._contour_sign in (self.CONTOUR_BOTH, self.CONTOUR_NEGATIVE)
 
     def _draw_contours(self, ax, trace) -> None:
@@ -2063,8 +2092,8 @@ class SpectrumCanvas(QWidget):
         positive, negative = self.contour_levels_for(trace)
         colour_pos, colour_neg = self.contour_colours(trace)
         for levels, colour, wanted in (
-            (positive, colour_pos, self._draws_positive()),
-            (negative, colour_neg, self._draws_negative()),
+            (positive, colour_pos, self._draws_positive(trace)),
+            (negative, colour_neg, self._draws_negative(trace)),
         ):
             if not wanted or not levels:
                 continue
@@ -2082,7 +2111,7 @@ class SpectrumCanvas(QWidget):
     def _name_colour_2d(self, trace) -> str:
         """Colour of a 2D spectrum's name: the colour of what is drawn."""
         colour_pos, colour_neg = self.contour_colours(trace)
-        if self._contour_sign == self.CONTOUR_NEGATIVE:
+        if self._draws_negative(trace) and not self._draws_positive(trace):
             return colour_neg
         return colour_pos
 
@@ -2094,7 +2123,7 @@ class SpectrumCanvas(QWidget):
         the name's own extent (annotation coordinates relative to an artist),
         so it follows the name wherever the name is drawn or dragged.
         """
-        if self._contour_sign != self.CONTOUR_BOTH:
+        if not (self._draws_positive(trace) and self._draws_negative(trace)):
             return
         colour_pos, colour_neg = self.contour_colours(trace)
         plus = ax.annotate(
@@ -3040,6 +3069,7 @@ class SpectrumCanvas(QWidget):
                     "contour_base_sigma": t.contour_base_sigma,
                     # None = automatic complement of "color".
                     "color_negative": t.color_negative,
+                    "show_negative": t.show_negative,
                 }
                 for t in self._traces
             ],
@@ -3123,6 +3153,8 @@ class SpectrumCanvas(QWidget):
             trace.color_negative = (
                 negative if isinstance(negative, str) and negative else None
             )
+            # Absent before 0.9.30: every spectrum's negatives were drawn.
+            trace.show_negative = entry.get("show_negative", True) is not False
             slots[position] = trace
 
         for position, entry in derived:
@@ -3412,8 +3444,10 @@ class SpectrumCanvas(QWidget):
         for i, trace in enumerate(self._traces):
             slot = self._slot_styles[i % len(self._slot_styles)]
             trace.color = slot["color"]
-            # See set_palette: the negative colour follows the new one.
-            trace.color_negative = None
+            # The slot's 2D negative colour, or None (automatic) when the
+            # slot has none -- an explicit negative colour picked against
+            # the OLD colour would no longer be its partner.
+            trace.color_negative = _slot_negative(slot)
             trace.line_style = slot["style"]
             trace.line_width = slot["width"]
         self._redraw()

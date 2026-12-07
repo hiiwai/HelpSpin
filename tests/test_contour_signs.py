@@ -446,6 +446,7 @@ class _T:
         self.visible = True
         self.color = colour
         self.color_negative = negative
+        self.show_negative = True
         self.y_scale = scale
         self.y_offset = 0.0
         self.x_offset = 0.0
@@ -637,3 +638,259 @@ def test_neg_colour_from_the_panel_reaches_the_canvas(qtbot, window):
     assert window._canvas.traces[0].color_negative == "#117733"
     window._spectrum_list.negativeColorChangeRequested.emit(0, "")
     assert window._canvas.traces[0].color_negative is None
+
+
+# --- Preferences: a positive AND a negative colour per slot (0.9.30) -------
+
+
+def _prefs(qtbot, styles=None):
+    from helspin.ui.preferences_dialog import PreferencesDialog
+
+    dialog = PreferencesDialog(styles=styles)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def test_preferences_offer_a_negative_colour_per_slot(qtbot):
+    from helspin.ui.preferences_dialog import SLOT_COUNT
+
+    dialog = _prefs(qtbot)
+    assert len(dialog._negatives) == SLOT_COUNT
+    for swatch, negative in zip(dialog._swatches, dialog._negatives, strict=True):
+        assert negative.is_automatic()
+        # Shown as drawn: the complement, visible on white.
+        assert negative.color() == complementary(QColor(swatch.color()).name())
+        assert contrast_on_white(negative.color()) >= MIN_CONTRAST
+    assert all(s["neg_color"] is None for s in dialog.styles())
+
+
+def test_automatic_negative_follows_the_positive_colour(qtbot):
+    dialog = _prefs(qtbot)
+    dialog._swatches[0].set_color("#0072B2")
+    assert dialog._negatives[0].color() == complementary("#0072b2")
+    assert dialog.styles()[0]["neg_color"] is None
+
+
+def test_picking_a_negative_colour_and_going_back_to_auto(qtbot, monkeypatch):
+    dialog = _prefs(qtbot)
+    negative = dialog._negatives[1]
+    monkeypatch.setattr(
+        "helspin.ui.preferences_dialog.QColorDialog.getColor",
+        lambda *a, **k: QColor("#117733"),
+    )
+    negative._swatch.click()
+    assert dialog.styles()[1]["neg_color"] == "#117733"
+    assert not negative._auto.isChecked()
+    # A fixed choice no longer follows the positive colour.
+    dialog._swatches[1].set_color("#000000")
+    assert negative.color() == "#117733"
+
+    negative._auto.click()
+    assert negative._auto.isChecked()
+    assert dialog.styles()[1]["neg_color"] is None
+    assert negative.color() == ACHROMATIC_NEGATIVE    # complement of black
+
+
+def test_cancelled_negative_picker_changes_nothing(qtbot, monkeypatch):
+    dialog = _prefs(qtbot)
+    monkeypatch.setattr(
+        "helspin.ui.preferences_dialog.QColorDialog.getColor",
+        lambda *a, **k: QColor(),
+    )
+    dialog._negatives[0]._swatch.click()
+    assert dialog._negatives[0].is_automatic()
+
+
+def test_unticking_auto_keeps_the_colour_shown(qtbot):
+    dialog = _prefs(qtbot)
+    negative = dialog._negatives[1]
+    shown = negative.color()
+    negative._auto.click()           # untick
+    assert dialog.styles()[1]["neg_color"] == shown
+    dialog._swatches[1].set_color("#000000")
+    assert negative.color() == shown, "a fixed choice no longer follows"
+
+
+def test_given_negative_colours_round_trip(qtbot):
+    from helspin.ui.preferences_dialog import default_styles
+
+    given = default_styles()
+    given[2]["neg_color"] = "#117733"
+    dialog = _prefs(qtbot, given)
+    out = dialog.styles()
+    assert out[2]["neg_color"] == "#117733"
+    assert not dialog._negatives[2]._auto.isChecked()
+    assert out[0]["neg_color"] is None
+
+
+def test_old_styles_without_a_negative_colour_are_automatic(qtbot):
+    """Styles saved before 0.9.30 have no neg_color key."""
+    old = [{"color": "#0072B2", "style": "-", "width": 1.0}]
+    dialog = _prefs(qtbot, old)
+    assert dialog.styles()[0]["neg_color"] is None
+
+
+def test_apply_palette_and_reset_make_every_negative_automatic(qtbot):
+    from helspin.ui.preferences_dialog import default_styles
+
+    given = default_styles()
+    for entry in given:
+        entry["neg_color"] = "#117733"
+    dialog = _prefs(qtbot, given)
+    dialog._apply_palette()
+    assert all(s["neg_color"] is None for s in dialog.styles())
+
+    dialog = _prefs(qtbot, given)
+    dialog._reset()
+    assert all(s["neg_color"] is None for s in dialog.styles())
+
+
+def test_slot_negative_colours_reach_the_canvas(qtbot):
+    canvas = _canvas(qtbot, paths=("/d/a", "/d/b"))
+    styles = canvas.slot_styles()
+    styles[0]["neg_color"] = "#117733"
+    canvas.apply_styles(styles)
+    assert canvas.traces[0].color_negative == "#117733"
+    assert canvas.traces[1].color_negative is None
+    assert canvas.contour_colours(canvas.traces[0])[1] == "#117733"
+
+
+def test_a_new_2d_spectrum_takes_its_slots_negative_colour(qtbot):
+    canvas = SpectrumCanvas(reader=_Reader())
+    qtbot.addWidget(canvas)
+    styles = canvas.slot_styles()
+    styles[0]["neg_color"] = "#117733"
+    canvas.apply_styles(styles)
+    canvas.handle_mime_data(_mime("/d/a"))
+    qtbot.waitUntil(lambda: len(canvas.traces) == 1, timeout=3000)
+    assert canvas.traces[0].color_negative == "#117733"
+
+
+def test_rubbish_slot_negative_colour_means_automatic(qtbot):
+    canvas = _canvas(qtbot)
+    styles = canvas.slot_styles()
+    styles[0]["neg_color"] = 42
+    canvas.apply_styles(styles)
+    assert canvas.traces[0].color_negative is None
+
+
+def test_slot_negative_colours_are_saved_and_loaded(tmp_path, monkeypatch):
+    from helspin.ui.preferences_dialog import default_styles
+
+    ini = str(tmp_path / "s.ini")
+    monkeypatch.setattr(
+        settings_module, "_settings", lambda: QSettings(ini, QSettings.IniFormat)
+    )
+    styles = default_styles()
+    styles[3]["neg_color"] = "#117733"
+    settings_module.save_slot_styles(styles)
+    loaded = settings_module.load_slot_styles()
+    assert loaded[3]["neg_color"] == "#117733"
+    assert loaded[0]["neg_color"] is None
+
+    # Saved by an earlier version (no key) or edited by hand (not a string).
+    raw = [{"color": "#000000", "style": "-", "width": 1.0},
+           {"color": "#000000", "style": "-", "width": 1.0, "neg_color": 5}]
+    QSettings(ini, QSettings.IniFormat).setValue(
+        "appearance/slot_styles", json.dumps(raw)
+    )
+    loaded = settings_module.load_slot_styles()
+    assert [e["neg_color"] for e in loaded] == [None, None]
+
+
+def test_preferences_ok_applies_and_saves_the_negative_colours(
+    qtbot, window, monkeypatch
+):
+    """The whole path: Preferences -> OK -> canvas and saved settings."""
+    import helspin.__main__ as main_module
+    from helspin.ui.preferences_dialog import PreferencesDialog
+
+    class Accepting(PreferencesDialog):
+        def exec(self):
+            self._negatives[0].set_explicit("#117733")
+            return PreferencesDialog.Accepted
+
+    monkeypatch.setattr(main_module, "PreferencesDialog", Accepting)
+    _load_2d(qtbot, window, "/d/a")
+    window._preferences()
+    assert window._canvas.traces[0].color_negative == "#117733"
+    assert settings_module.load_slot_styles()[0]["neg_color"] == "#117733"
+
+
+# --- Neg colour menu: Shown / Not shown, per spectrum (0.9.30) -------------
+
+
+def test_one_spectrums_negatives_can_be_hidden(qtbot):
+    canvas = _canvas(qtbot, paths=("/d/a", "/d/b"))
+    neg_a = canvas.contour_colours(canvas.traces[0])[1].upper()
+    neg_b = canvas.contour_colours(canvas.traces[1])[1].upper()
+    canvas.set_negative_visible(0, False)
+    drawn = {c for _l, c in _contour_sets(canvas)}
+    assert neg_a not in drawn and neg_b in drawn
+    # Its name loses the key; the other spectrum keeps it.
+    texts = _texts(canvas._axes)
+    assert ("−", neg_a) not in texts and ("−", neg_b) in texts
+    canvas.set_negative_visible(0, True)
+    assert neg_a in {c for _l, c in _contour_sets(canvas)}
+    canvas.set_negative_visible(9, False)        # out of range: ignored
+
+
+def test_hidden_negatives_with_neg_only_draw_nothing_for_that_spectrum(qtbot):
+    canvas = _canvas(qtbot)
+    canvas.set_contour_sign(canvas.CONTOUR_NEGATIVE)
+    canvas.set_negative_visible(0, False)
+    assert _contour_sets(canvas) == []
+    canvas.set_contour_sign(canvas.CONTOUR_POSITIVE)
+    assert len(_contour_sets(canvas)) == 1, "positive contours are unaffected"
+
+
+def test_hidden_negatives_survive_session_and_undo(qtbot):
+    canvas = _canvas(qtbot)
+    canvas.set_negative_visible(0, False)
+    state = json.loads(json.dumps(canvas.session_state()))
+    restored = SpectrumCanvas(reader=_Reader())
+    qtbot.addWidget(restored)
+    assert restored.restore_session(state) == []
+    assert restored.traces[0].show_negative is False
+
+    del state["spectra"][0]["show_negative"]      # a pre-0.9.30 session
+    assert restored.restore_session(state) == []
+    assert restored.traces[0].show_negative is True
+
+    canvas.set_contour_sign(canvas.CONTOUR_POSITIVE)   # an undoable step
+    canvas.set_negative_visible(0, True)
+    canvas.undo()
+    assert canvas.traces[0].show_negative is False
+
+
+def test_neg_colour_menu_has_shown_and_not_shown(qtbot):
+    panel = SpectrumListPanel()
+    qtbot.addWidget(panel)
+    panel.set_mode("2D")
+    hidden = _T(1.0, 12, "#0072B2")
+    hidden.show_negative = False
+    panel.set_traces([_T(1.0, 12, "#000000"), hidden], 0)
+    got = []
+    panel.negativeVisibilityChanged.connect(lambda i, v: got.append((i, v)))
+
+    assert panel._neg_shown_action.isChecked()
+    assert not panel._neg_hidden_action.isChecked()
+    assert panel._neg_color_button.text() == "Neg colour"
+
+    panel._list.setCurrentRow(1)            # the menu follows the selection
+    assert panel._neg_hidden_action.isChecked()
+    assert panel._neg_color_button.text() == "Neg not shown"
+
+    panel._neg_shown_action.trigger()
+    panel._neg_hidden_action.trigger()
+    assert got == [(1, True), (1, False)]
+    assert panel._neg_hidden_action.isChecked() != panel._neg_shown_action.isChecked()
+
+
+def test_neg_shown_menu_reaches_the_canvas(qtbot, window):
+    _load_2d(qtbot, window, "/d/a")
+    window._spectrum_list._neg_hidden_action.trigger()
+    assert window._canvas.traces[0].show_negative is False
+    assert window._spectrum_list._neg_color_button.text() == "Neg not shown"
+    window._spectrum_list._neg_shown_action.trigger()
+    assert window._canvas.traces[0].show_negative is True

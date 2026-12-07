@@ -258,7 +258,8 @@ def test_preferences_has_one_row_per_slot():
     dlg = PreferencesDialog()
     styles = dlg.styles()
     assert len(styles) == SLOT_COUNT
-    assert set(styles[0]) == {"color", "style", "width"}
+    # neg_color: the 2D negative-contour colour, None = automatic (0.9.30).
+    assert set(styles[0]) == {"color", "neg_color", "style", "width"}
 
 
 def test_preferences_returns_the_values_it_was_given():

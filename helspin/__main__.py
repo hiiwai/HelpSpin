@@ -221,6 +221,9 @@ class MainWindow(QMainWindow):
         self._spectrum_list.negativeColorChangeRequested.connect(
             self._canvas.set_negative_color
         )
+        self._spectrum_list.negativeVisibilityChanged.connect(
+            self._canvas.set_negative_visible
+        )
         self._spectrum_list.removeRequested.connect(self._on_remove_requested)
         self._spectrum_list.subtractRequested.connect(self._on_subtract)
         self._spectrum_list.addRequested.connect(self._on_add)

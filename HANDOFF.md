@@ -978,3 +978,12 @@ style); parent it to the window after the toolbar so it outlives the buttons.
 - **Spectrum list**: `_sync_controls(trace)` fills every per-spectrum box and
   runs on rebuild AND on row change (a row change does not rebuild, to keep
   multi-selection). Any new per-spectrum box must be filled there.
+- **Slot styles carry `neg_color`** (0.9.30): None/absent = automatic.
+  `apply_styles` and new 2D traces take it via `_slot_negative`; settings
+  and sessions from before 0.9.30 have no key and read as automatic. In
+  Preferences `_NegativeSwatch` shows the DRAWN colour (complement, made
+  visible) and follows the positive swatch's `colorChanged` while Auto.
+- **`Trace.show_negative`** (0.9.30): per-spectrum Shown / Not shown from
+  the Neg colour menu, ANDed with the canvas-wide sign in
+  `_draws_negative(trace)`. Name colour and the +/- key use the per-trace
+  answers, so a spectrum with hidden negatives gets no "-" key.

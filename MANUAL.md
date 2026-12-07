@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.29
+Version 0.9.30
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -240,10 +240,27 @@ Defaults come from the slot palette in Preferences, so the first spectrum you
 open always looks the same way.
 
 In 2D the button reads **Pos colour**, and **Neg colour** appears under it.
-**Neg colour → Choose…** picks a spectrum's negative colour yourself;
-**Neg colour → Automatic** returns it to the complement of its colour. Each
-button shows a small swatch of the colour as drawn. Choosing a new palette or
-new slot colours in Preferences returns every pair to automatic.
+Its menu has two parts:
+
+- **Negative contours: Shown / Not shown** — whether the selected spectrum's
+  negative contours are drawn at all. Use **Not shown** for a map whose
+  negative levels are only noise or artefacts while another map's are real.
+  It works together with the toolbar: negatives are drawn only where
+  **Neg** or **Both** is on *and* the spectrum shows them. The button reads
+  **Neg not shown** while they are off.
+- **Colour: Choose… / Automatic** — pick the selected spectrum's negative
+  colour yourself, or return it to the complement of its colour.
+
+Each button shows a small swatch of the colour as drawn.
+
+**Preferences** sets both colours for each slot. The **Colour** column is the
+1D colour and the 2D positive colour; the **2D negative** column is the
+negative contour colour. **Auto** (the default) uses the complement of the
+positive colour and follows it when you change it; click the swatch to choose
+your own colour, and **Auto** to go back. **Apply palette** and **Reset to
+defaults** set every negative back to Auto. OK applies the colours to the
+spectra on the plot and to spectra you drop later, and keeps them for the
+next start.
 
 The boxes in the spectrum list always show the values of the spectrum
 selected in the list; click another spectrum and they change with it.

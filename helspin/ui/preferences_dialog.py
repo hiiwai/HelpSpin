@@ -8,7 +8,7 @@ predictable before anything is dropped rather than only editable afterwards.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -20,11 +20,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from ..domain.contour_colours import complementary
 from ..domain.project import palette_colours, palette_names, palette_styles
 
 # Okabe-Ito: colour-blind safe, and the same cycle the domain uses.
@@ -71,15 +74,22 @@ def _clamp_width(value) -> float:
 
 
 def default_styles() -> list[dict]:
-    """The out-of-the-box appearance for all eight slots."""
+    """The out-of-the-box appearance for all ten slots.
+
+    ``neg_color`` is the colour of a 2D spectrum's NEGATIVE contours; None
+    means automatic -- the complement of ``color``, which then follows it.
+    """
     return [
-        {"color": DEFAULT_COLORS[i], "style": "-", "width": DEFAULT_LINE_WIDTH}
+        {"color": DEFAULT_COLORS[i], "style": "-", "width": DEFAULT_LINE_WIDTH,
+         "neg_color": None}
         for i in range(SLOT_COUNT)
     ]
 
 
 class _ColorSwatch(QPushButton):
     """One slot's colour; clicking opens a picker."""
+
+    colorChanged = Signal(str)
 
     def __init__(self, color: str, parent=None):
         super().__init__(parent)
@@ -102,13 +112,95 @@ class _ColorSwatch(QPushButton):
     def set_color(self, color: str) -> None:
         self._color = color
         self._apply()
+        self.colorChanged.emit(color)
 
     def color(self) -> str:
         return self._color
 
 
+class _NegativeSwatch(QWidget):
+    """A slot's 2D NEGATIVE contour colour: a swatch plus an Auto button.
+
+    Auto (the default) shows, and uses, the complement of the slot's positive
+    colour -- darkened if needed so it is visible on white, exactly as the
+    canvas draws it -- and follows that colour as it changes. Clicking the
+    swatch picks a colour of one's own, which turns Auto off; clicking Auto
+    goes back. Unticking Auto keeps the colour currently shown, as a fixed
+    choice that no longer follows.
+    """
+
+    def __init__(self, positive: _ColorSwatch, explicit: str | None,
+                 parent=None):
+        super().__init__(parent)
+        self._positive = positive
+        self._swatch = QPushButton()
+        self._swatch.setFixedSize(30, 22)
+        self._swatch.clicked.connect(self._pick)
+        self._auto = QToolButton()
+        self._auto.setText("Auto")
+        self._auto.setCheckable(True)
+        self._auto.setToolTip(
+            "Automatic: the complement of the positive colour,\n"
+            "darkened if needed so it stays visible on white."
+        )
+        self._auto.toggled.connect(self._on_auto_toggled)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(self._swatch)
+        row.addWidget(self._auto)
+        # Fixed width, so the spare room still goes to Line and Width as
+        # it did before this column existed.
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._explicit: str | None = None
+        positive.colorChanged.connect(lambda _c: self._show())
+        self.set_explicit(explicit)
+
+    def _pick(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self.color()), self)
+        if chosen.isValid():
+            self.set_explicit(chosen.name())
+
+    def _on_auto_toggled(self, automatic: bool) -> None:
+        # Unticked by hand: freeze what is shown as an explicit choice.
+        self._explicit = None if automatic else self.color()
+        self._show()
+
+    def set_explicit(self, color: str | None) -> None:
+        """An explicit colour, or None for automatic."""
+        self._explicit = color if isinstance(color, str) and color else None
+        self._auto.blockSignals(True)
+        self._auto.setChecked(self._explicit is None)
+        self._auto.blockSignals(False)
+        self._show()
+
+    def _show(self) -> None:
+        colour = self.color()
+        self._swatch.setStyleSheet(
+            f"background-color: {colour}; border: 1px solid #888888;"
+        )
+        self._swatch.setToolTip(
+            f"{colour} (automatic: complement of the positive colour)"
+            if self._explicit is None else colour
+        )
+
+    def is_automatic(self) -> bool:
+        return self._explicit is None
+
+    def explicit(self) -> str | None:
+        """The stored value: a colour, or None for automatic."""
+        return self._explicit
+
+    def color(self) -> str:
+        """The colour shown and drawn."""
+        if self._explicit is not None:
+            return self._explicit
+        return complementary(QColor(self._positive.color()).name())
+
+
 class PreferencesDialog(QDialog):
-    """Colour, line style, and line width for each of eight spectrum slots.
+    """Colours (1D / 2D positive, 2D negative), line style and line width
+    for each of ten spectrum slots.
 
     Free of side effects: values are read back by the caller via styles() on
     accept, so Cancel genuinely changes nothing.
@@ -139,12 +231,24 @@ class PreferencesDialog(QDialog):
         self._palette_apply = QPushButton("Apply palette")
         self._palette_apply.clicked.connect(self._apply_palette)
 
+        # Two colours per spectrum: a 2D map draws positive and negative
+        # contours, and the colour column alone is the 1D colour AND the 2D
+        # positive one, so the headers say so.
         grid.addWidget(QLabel("<b>Spectrum</b>"), 0, 0)
-        grid.addWidget(QLabel("<b>Colour</b>"), 0, 1)
-        grid.addWidget(QLabel("<b>Line</b>"), 0, 2)
-        grid.addWidget(QLabel("<b>Width</b>"), 0, 3)
+        positive_head = QLabel("<b>Colour</b><br>1D, 2D positive")
+        negative_head = QLabel("<b>2D negative</b><br>Auto = complement")
+        for head in (positive_head, negative_head):
+            head.setToolTip(
+                "A 2D spectrum draws positive contours in its colour and\n"
+                "negative contours in the 2D negative colour."
+            )
+        grid.addWidget(positive_head, 0, 1)
+        grid.addWidget(negative_head, 0, 2)
+        grid.addWidget(QLabel("<b>Line</b>"), 0, 3)
+        grid.addWidget(QLabel("<b>Width</b>"), 0, 4)
 
         self._swatches: list[_ColorSwatch] = []
+        self._negatives: list[_NegativeSwatch] = []
         self._style_combos: list[QComboBox] = []
         self._width_spins: list[QDoubleSpinBox] = []
 
@@ -152,6 +256,7 @@ class PreferencesDialog(QDialog):
             entry = incoming[i]
 
             swatch = _ColorSwatch(entry.get("color", DEFAULT_COLORS[i]))
+            negative = _NegativeSwatch(swatch, entry.get("neg_color"))
 
             combo = QComboBox()
             for name, style in LINE_STYLES.items():
@@ -168,10 +273,12 @@ class PreferencesDialog(QDialog):
 
             grid.addWidget(QLabel(f"{i + 1}"), i + 1, 0)
             grid.addWidget(swatch, i + 1, 1)
-            grid.addWidget(combo, i + 1, 2)
-            grid.addWidget(spin, i + 1, 3)
+            grid.addWidget(negative, i + 1, 2)
+            grid.addWidget(combo, i + 1, 3)
+            grid.addWidget(spin, i + 1, 4)
 
             self._swatches.append(swatch)
+            self._negatives.append(negative)
             self._style_combos.append(combo)
             self._width_spins.append(spin)
 
@@ -372,6 +479,7 @@ class PreferencesDialog(QDialog):
     def _reset(self) -> None:
         for i, entry in enumerate(default_styles()):
             self._swatches[i].set_color(entry["color"])
+            self._negatives[i].set_explicit(None)
             idx = self._style_combos[i].findData(entry["style"])
             if idx >= 0:
                 self._style_combos[i].setCurrentIndex(idx)
@@ -402,6 +510,9 @@ class PreferencesDialog(QDialog):
         for index, swatch in enumerate(self._swatches):
             if index < len(colours):
                 swatch.set_color(colours[index])
+                # A palette is a set of positive colours; each negative goes
+                # back to the complement of its new partner.
+                self._negatives[index].set_explicit(None)
         styles = palette_styles(name)
         if styles:
             for index, combo in enumerate(self._style_combos):
@@ -433,10 +544,12 @@ class PreferencesDialog(QDialog):
         return float(self._label_scale.value())
 
     def styles(self) -> list[dict]:
-        """One dict per slot: color, style, width."""
+        """One dict per slot: color, neg_color (None = automatic), style,
+        width."""
         return [
             {
                 "color": self._swatches[i].color(),
+                "neg_color": self._negatives[i].explicit(),
                 "style": self._style_combos[i].currentData(),
                 "width": _clamp_width(self._width_spins[i].value()),
             }

@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.9.30 - 2026-12-07 (test build -- not published until confirmed)
+
+### Added: positive and negative colours in Preferences
+
+Preferences now has two colour columns per spectrum slot:
+
+- **Colour** -- the 1D colour and the 2D POSITIVE contour colour, as before.
+- **2D negative** -- the colour of that slot's negative contours. **Auto**
+  (the default) shows and uses the complement of the positive colour, darkened
+  if needed to stay visible on white, and follows the positive colour as you
+  change it. Click the swatch to choose a colour of your own (Auto goes off);
+  click **Auto** to go back. Unticking Auto keeps the colour shown as a fixed
+  choice.
+
+**Apply palette** and **Reset to defaults** set every negative back to Auto.
+OK applies the slot colours to the spectra on the plot and to spectra
+dropped later, and saves them for the next start, as the other slot
+settings already are. Settings and sessions from earlier versions have no
+negative colours and read as Auto.
+
+### Added: Shown / Not shown for one spectrum's negative contours
+
+The **Neg colour** menu in the spectrum list starts with **Negative
+contours: Shown / Not shown**, exactly one ticked. Not shown hides the
+selected spectrum's negative contours only -- for a map whose negative
+levels are just noise or artefacts while another map's are real. It works
+on top of the Pos / Neg / Both buttons: negatives are drawn only where both
+allow them. The button reads **Neg not shown** while they are off, the
+spectrum's name loses its **-** key, and the setting is saved in sessions
+(earlier sessions: shown).
+
+1607 tests (18 new).
+
 ## 0.9.29 - 2026-12-07 (test build -- not published until confirmed)
 
 ### Added: negative 2D contours, and Pos / Neg / Both buttons

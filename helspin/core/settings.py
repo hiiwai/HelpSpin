@@ -115,7 +115,13 @@ def load_slot_styles() -> list[dict] | None:
             width = float(width)
         except (TypeError, ValueError):
             return None
-        out.append({"color": color, "style": style, "width": width})
+        # 2D negative colour: absent in settings saved before 0.9.30, and
+        # anything that is not a colour string means automatic.
+        negative = entry.get("neg_color")
+        if not isinstance(negative, str) or not negative:
+            negative = None
+        out.append({"color": color, "style": style, "width": width,
+                    "neg_color": negative})
     return out
 
 
