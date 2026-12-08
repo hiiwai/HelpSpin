@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.30
+Version 0.9.31
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -242,12 +242,12 @@ open always looks the same way.
 In 2D the button reads **Pos colour**, and **Neg colour** appears under it.
 Its menu has two parts:
 
-- **Negative contours: Shown / Not shown** — whether the selected spectrum's
-  negative contours are drawn at all. Use **Not shown** for a map whose
+- **Negative contours: Show / Hide** — whether the selected spectrum's
+  negative contours are drawn at all. Use **Hide** for a map whose
   negative levels are only noise or artefacts while another map's are real.
   It works together with the toolbar: negatives are drawn only where
   **Neg** or **Both** is on *and* the spectrum shows them. The button reads
-  **Neg not shown** while they are off.
+  **Neg hidden** while they are off.
 - **Colour: Choose… / Automatic** — pick the selected spectrum's negative
   colour yourself, or return it to the complement of its colour.
 
@@ -311,6 +311,8 @@ either direction.
 - **Fit Y** — re-frames the vertical axis and clears any Y zoom or
   magnification.
 - **Full** — shows everything, in every axis.
+- **Left** / **Right** — the left or right half of what Full shows (see
+  section 7).
 - **Ctrl+Z** — undoes it, including Fit Y.
 
 A zoom is sticky: it survives loading another spectrum, removing one, changing
@@ -323,6 +325,14 @@ Fit Y, Full, reset or undo clear it.
 
 The bottom bar takes a typed range. ppm axes descend, so the **left** box is
 the higher value. **Enter** or **Apply** sets it; **Full** clears it.
+
+**Left** and **Right**, next to **Full**, show the left or right half of the
+full ppm range — of every spectrum loaded, like Full. On a ¹H axis Left is
+the high-ppm side (amides and aromatics: a ¹⁵N HSQC) and Right the low-ppm
+side (aliphatics and methyls: a methyl HMQC). In 2D they split F2 and show F1
+in full. The halves are of the data, not fixed ppm values, so they work for
+any nucleus and sweep width. Each press is one undo step, and the range boxes
+show the half afterwards.
 
 Moving between the two boxes applies nothing, so you can type both before
 applying. If you click the plot (or anything else in the window) without

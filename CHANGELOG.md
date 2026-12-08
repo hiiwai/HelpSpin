@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.9.31 - 2026-12-08 (test build -- not published until confirmed)
+
+### Added: Left / Right buttons next to Full
+
+**Left** shows the left half of the full ppm range and **Right** the right
+half -- in 2D the F2 axis, with F1 shown in full. On a 1H axis that puts the
+amide/aromatic region of a 15N HSQC on Left and the methyl region of a methyl
+HMQC on Right. The halves are of the data (what Full shows), so they work for
+any nucleus and sweep width. Each press is one undo step, and the range boxes
+follow.
+
+The bottom bar's buttons are now as wide as their text instead of Qt's
+80 px each. The bar sets the window's minimum width, and with Left / Right at
+80 px it would have grown from 1229 to 1401 px in 2D -- wider than many
+laptop screens. With both new buttons it is now narrower than before
+(2D 1205 px, 1D 812 px).
+
+### Changed: Neg colour menu reads Show / Hide
+
+The menu items are **Show** and **Hide** (were Shown / Not shown), and the
+button reads **Neg hidden** (was Neg not shown) while a spectrum's negative
+contours are off. Behaviour unchanged.
+
+### Faster: 2D contour redraws
+
+Every 2D redraw used to recompute each map's noise statistics (two medians
+over the whole matrix) and contour the whole matrix, even when zoomed into a
+corner. Now:
+
+- only the part of the matrix under the view (plus two grid points) is
+  contoured -- the lines inside the view are exactly those of the whole map,
+  and exported SVG/PDF/EPS files carry only what is visible;
+- the noise statistics are computed once per matrix;
+- contour lines are kept per level, so changing colour, opacity, line style,
+  labels or Pos/Neg/Both generates no contours, and one more contour level
+  computes one level.
+
+Three overlaid 1024 x 2048 HSQCs (both signs, 12 levels), one redraw:
+
+| | 0.9.30 | 0.9.31 |
+|---|---|---|
+| full view | 1185 ms | 200 ms (720 ms first time) |
+| Left / Right half | 1240 ms | 240 ms |
+| zoomed region | 1130 ms | 130 ms |
+| new contour factor, zoomed | 1180 ms | 140 ms |
+| new contour factor, full view | 1240 ms | 550 ms |
+
+Checked against matplotlib 3.8.0 / contourpy 1.0.7 as well as current
+versions. Rendered views match 0.9.30 pixel for pixel apart from a few
+antialiased pixels where a loop now starts at a different point.
+
+The manual PDF now prints every superscript digit (the 5 of 15N was a black
+box).
+
+1633 tests (26 new).
+
 ## 0.9.30 - 2026-12-07 (test build -- not published until confirmed)
 
 ### Added: positive and negative colours in Preferences

@@ -19,8 +19,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import contourpy
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
@@ -111,6 +113,97 @@ class _PlotCanvas(FigureCanvasQTAgg):
         self.setMouseTracking(True)
 
 
+# Grid points kept beyond each edge of the view when a 2D map is cropped for
+# contouring. Marching squares works cell by cell, so one point beyond the
+# edge already makes every line inside the view identical to contouring the
+# whole matrix; two is margin for rounding at the edge.
+CONTOUR_CROP_MARGIN = 2
+
+
+def crop_slice(axis: np.ndarray, high: float, low: float,
+               margin: int = CONTOUR_CROP_MARGIN) -> slice:
+    """Index range of a monotonic ppm axis that covers [low, high].
+
+    Includes the point at or just beyond each edge plus ``margin`` more, so
+    a cell straddling the edge is always contoured -- even a view narrower
+    than one point spacing. Works for descending (the usual ppm order) and
+    ascending axes. A view outside the data gives a few edge points, whose
+    contours the axes clip away.
+    """
+    n = int(axis.size)
+    if n < 2:
+        return slice(0, n)
+    high, low = max(high, low), min(high, low)
+    ascending = bool(axis[-1] > axis[0])
+    values = axis if ascending else axis[::-1]
+    first = int(np.searchsorted(values, low, side="right")) - 1 - margin
+    last = int(np.searchsorted(values, high, side="left")) + margin
+    first, last = max(first, 0), min(last, n - 1)
+    if last < first:
+        first, last = 0, n - 1
+    if ascending:
+        return slice(first, last + 1)
+    return slice(n - 1 - last, n - first)
+
+
+class _MapStats:
+    """Noise and range of one 2D matrix: what the contour ladder needs.
+
+    Computed ONCE per matrix. Two medians over a million-point map cost
+    ~60 ms, and they were recomputed for every spectrum on every redraw --
+    each spin-box step, colour change or zoom -- although they depend on the
+    data alone. A reload replaces the matrix object, which is what makes a
+    new one of these.
+    """
+
+    __slots__ = ("empty", "sigma", "peak", "low", "high", "masked")
+
+    def __init__(self, data: np.ndarray):
+        finite_mask = np.isfinite(data)
+        self.masked = not bool(finite_mask.all())
+        finite = data[finite_mask] if self.masked else data.ravel()
+        self.empty = finite.size == 0
+        if self.empty:
+            self.sigma = self.peak = self.low = self.high = 0.0
+            return
+        median = float(np.median(finite))
+        mad = float(np.median(np.abs(finite - median))) * 1.4826
+        self.sigma = mad if mad > 0 else float(np.nanstd(finite))
+        self.peak = float(np.nanmax(np.abs(finite)))
+        self.low, self.high = float(np.min(finite)), float(np.max(finite))
+
+
+class _ContourCache:
+    """Everything about one 2D trace's contours that the style does not
+    change: its statistics, and the lines of each level in the current view.
+
+    Lines are kept per LEVEL for the cropped window they were made for, so a
+    redraw that changes nothing geometric (colour, opacity, line style,
+    Pos / Neg / Both, labels, selection, markers) generates no contours, and
+    a change of the contour count computes only the levels that are new.
+    Moving the view to another window starts the lines afresh.
+    """
+
+    __slots__ = ("trace", "matrix", "ppm_f1", "ppm_f2", "stats",
+                 "window", "lines")
+
+    def __init__(self, trace):
+        self.trace = trace
+        self.matrix = trace.matrix
+        self.ppm_f1 = trace.ppm_f1
+        self.ppm_f2 = trace.ppm_f2
+        self.stats = _MapStats(np.asarray(trace.matrix))
+        self.window = None
+        self.lines: dict = {}
+
+    def matches(self, trace) -> bool:
+        # Identity, not equality: a reload assigns new arrays, and comparing
+        # a million values to find that out would cost more than it saves.
+        return (self.trace is trace and self.matrix is trace.matrix
+                and self.ppm_f1 is trace.ppm_f1
+                and self.ppm_f2 is trace.ppm_f2)
+
+
 @dataclass
 class Trace:
     """One loaded 1D spectrum on the canvas.
@@ -165,7 +258,7 @@ class Trace:
     # user picks one explicitly. See domain/contour_colours.py.
     color_negative: str | None = None
     # Whether this spectrum's negative contours are drawn at all, on top of
-    # the canvas-wide Pos / Neg / Both choice: Neg colour -> Not shown in the
+    # the canvas-wide Pos / Neg / Both choice: Neg colour -> Hide in the
     # spectrum list. A spectrum with only artefacts below zero (t1 noise,
     # a baseline offset) can hide them while another keeps its real ones.
     show_negative: bool = True
@@ -474,6 +567,8 @@ class SpectrumCanvas(QWidget):
         # (axes, x0, y0, Rectangle) while a zoom box is being dragged.
         self._zoom_band = None
         self._opacity = 1.0
+        # id(trace) -> _ContourCache. See _contour_cache_for.
+        self._contour_cache: dict = {}
         # Digits after the point in the cursor readouts. Two is enough to
         # place a peak and keeps the numbers short; four filled the status
         # bar and the plot margin for no extra information.
@@ -619,6 +714,46 @@ class SpectrumCanvas(QWidget):
         self._stack_step = None
         self._redraw()
         self.viewChanged.emit()
+
+    HALVES = ("left", "right")
+
+    def half_range(self, side: str) -> bool:
+        """Show the left or right half of the full ppm span (F2 in 2D).
+
+        The Left / Right buttons beside Full: the same span Full shows, cut at
+        its midpoint, so on a 1H axis Left lands on the amide/aromatic region
+        (a 15N HSQC) and Right on the aliphatic/methyl region (a methyl HMQC).
+        A half of the DATA rather than fixed ppm limits, so it works for any
+        nucleus and sweep width without a setting.
+
+        In 2D the indirect dimension (F1) is shown in full, as Full does: the
+        button chooses a half of the map, not a zoom of the current view. The
+        vertical frame is refitted like any new ppm window.
+
+        Returns False, changing nothing, when there is no span to halve.
+        """
+        if side not in self.HALVES:
+            raise ValueError(f"side must be 'left' or 'right', not {side!r}")
+        two_d = self.mode() == "2D"
+        bounds = self.f2_bounds() if two_d else self.ppm_bounds()
+        if bounds is None:
+            return False
+        high, low = bounds
+        if not (np.isfinite(high) and np.isfinite(low) and high > low):
+            return False
+        middle = (high + low) / 2.0
+        half = (high, middle) if side == "left" else (middle, low)
+        self.push_undo()
+        if two_d:
+            self._f2_range = half
+            self._f1_range = None
+        else:
+            self._ppm_range = half
+        self._y_limits = None   # the vertical frame follows the window
+        self._stack_step = None
+        self._redraw()
+        self.viewChanged.emit()
+        return True
 
     def _visible_1d(self) -> list:
         """Visible traces that actually carry 1D data.
@@ -1669,6 +1804,9 @@ class SpectrumCanvas(QWidget):
     # -- drawing -------------------------------------------------------------
 
     def _redraw(self) -> None:
+        # Every redraw, 1D ones included: removing the last 2D map switches
+        # the canvas to 1D, and its matrix must not stay alive in the cache.
+        self._prune_contour_cache()
         # 2D spectra get their own panel layout: contours cannot share an axis
         # with 1D traces meaningfully, and comparing 2D spectra means putting
         # them side by side.
@@ -1866,9 +2004,6 @@ class SpectrumCanvas(QWidget):
             one_d_axes = None
 
         self._axes.set_facecolor("white")
-        for trace in maps:
-            self._draw_contours(self._axes, trace)
-
         if maps:
             f2 = self._f2_range or (
                 max(float(np.nanmax(t.ppm_f2)) for t in maps),
@@ -1878,6 +2013,8 @@ class SpectrumCanvas(QWidget):
                 max(float(np.nanmax(t.ppm_f1)) for t in maps),
                 min(float(np.nanmin(t.ppm_f1)) for t in maps),
             )
+            for trace in maps:
+                self._draw_contours(self._axes, trace, f2, f1)
             self._axes.set_xlim(*f2)   # descending, NMR convention
             self._axes.set_ylim(*f1)
         self._axes.set_xlabel("F2 (ppm)")
@@ -1943,7 +2080,13 @@ class SpectrumCanvas(QWidget):
 
         for ax, trace in zip(axes_list, panels):
             ax.set_facecolor("white")
-            self._draw_contours(ax, trace)
+            f2 = self._f2_range or (
+                float(np.nanmax(trace.ppm_f2)), float(np.nanmin(trace.ppm_f2))
+            )
+            f1 = self._f1_range or (
+                float(np.nanmax(trace.ppm_f1)), float(np.nanmin(trace.ppm_f1))
+            )
+            self._draw_contours(ax, trace, f2, f1)
             title = ax.set_title(
                 trace.label, fontsize=8 * self._label_scale,
                 color=self._name_colour_2d(trace),
@@ -1952,12 +2095,6 @@ class SpectrumCanvas(QWidget):
             ax.set_xlabel("F2 (ppm)")
             if self._show_grid:
                 self._apply_grid(ax)
-            f2 = self._f2_range or (
-                float(np.nanmax(trace.ppm_f2)), float(np.nanmin(trace.ppm_f2))
-            )
-            f1 = self._f1_range or (
-                float(np.nanmax(trace.ppm_f1)), float(np.nanmin(trace.ppm_f1))
-            )
             ax.set_xlim(*f2)   # descending, NMR convention
             ax.set_ylim(*f1)
         axes_list[0].set_ylabel("F1 (ppm)")
@@ -2006,15 +2143,12 @@ class SpectrumCanvas(QWidget):
         data = trace.matrix
         if data is None or data.size == 0:
             return [], []
-        finite = data[np.isfinite(data)]
-        if finite.size == 0:
+        stats = self._contour_cache_for(trace).stats
+        if stats.empty:
             return [], []
-        median = float(np.median(finite))
-        mad = float(np.median(np.abs(finite - median))) * 1.4826
-        sigma = mad if mad > 0 else float(np.nanstd(finite))
+        sigma, peak = stats.sigma, stats.peak
         base = sigma * float(trace.contour_base_sigma or 4.0)
         base = base / max(trace.y_scale, 1e-9)
-        peak = float(np.nanmax(np.abs(finite)))
         if base <= 0 or peak <= base:
             base = peak / 20.0 if peak > 0 else 1.0
         n = max(2, int(trace.contour_levels))
@@ -2026,7 +2160,7 @@ class SpectrumCanvas(QWidget):
             float(base * (ratio ** i)) for i in range(n)
             if np.isfinite(base * (ratio ** i))
         })
-        low, high = float(np.min(finite)), float(np.max(finite))
+        low, high = stats.low, stats.high
         positive = [v for v in ladder if low < v < high]
         negative = sorted(-v for v in ladder if low < -v < high)
         return positive, negative
@@ -2086,26 +2220,104 @@ class SpectrumCanvas(QWidget):
             return False
         return self._contour_sign in (self.CONTOUR_BOTH, self.CONTOUR_NEGATIVE)
 
-    def _draw_contours(self, ax, trace) -> None:
+    def _contour_cache_for(self, trace) -> _ContourCache:
+        entry = self._contour_cache.get(id(trace))
+        if entry is None or not entry.matches(trace):
+            entry = _ContourCache(trace)
+            self._contour_cache[id(trace)] = entry
+        return entry
+
+    def _prune_contour_cache(self) -> None:
+        """Forget traces no longer on the canvas (hidden ones are kept)."""
+        live = {id(t) for t in self._traces}
+        for key in [k for k in self._contour_cache if k not in live]:
+            del self._contour_cache[key]
+
+    def _contour_lines(self, trace, levels, f2_view, f1_view) -> dict:
+        """level -> (points, codes) for one trace, inside the view.
+
+        Only the part of the matrix under the view (plus CONTOUR_CROP_MARGIN
+        points) is contoured: zoomed into a region, or showing a Left/Right
+        half, that is a fraction of the work, and the lines inside the view
+        are exactly those of the whole map. It also keeps exported vector
+        files (SVG, PDF, EPS) to what is visible.
+
+        contourpy's serial generator is the one matplotlib's own contour()
+        uses, called directly: the same lines, without matplotlib re-doing
+        its argument checks and masking on every call.
+        """
+        entry = self._contour_cache_for(trace)
+        rows = crop_slice(np.asarray(trace.ppm_f1), *f1_view)
+        cols = crop_slice(np.asarray(trace.ppm_f2), *f2_view)
+        window = (rows.start, rows.stop, cols.start, cols.stop)
+        if entry.window != window:
+            entry.window = window
+            entry.lines = {}
+        missing = [level for level in levels if level not in entry.lines]
+        if missing:
+            z = np.asarray(trace.matrix)[rows, cols]
+            if z.shape[0] < 2 or z.shape[1] < 2:
+                empty = (np.empty((0, 2)), np.empty(0, dtype=np.uint8))
+                for level in missing:
+                    entry.lines[level] = empty
+            else:
+                if entry.stats.masked:
+                    z = np.ma.masked_invalid(z)
+                generator = contourpy.contour_generator(
+                    np.asarray(trace.ppm_f2)[cols],
+                    np.asarray(trace.ppm_f1)[rows], z,
+                    name="serial", corner_mask=True,
+                    line_type=contourpy.LineType.ChunkCombinedCode,
+                )
+                for level in missing:
+                    points, codes = generator.lines(level)
+                    points = [p for p in points if p is not None]
+                    codes = [c for c in codes if c is not None]
+                    entry.lines[level] = (
+                        np.concatenate(points) if points
+                        else np.empty((0, 2)),
+                        np.concatenate(codes) if codes
+                        else np.empty(0, dtype=np.uint8),
+                    )
+        # Keep only what this redraw asked for: the cache stays the size of
+        # one figure, however many factors or counts were tried before.
+        wanted = set(levels)
+        for level in [k for k in entry.lines if k not in wanted]:
+            del entry.lines[level]
+        return {level: entry.lines[level] for level in levels}
+
+    def _draw_contours(self, ax, trace, f2_view, f1_view) -> None:
         """One 2D spectrum's contours: positive and/or negative, each in its
-        own colour of the pair."""
+        own colour of the pair, for the view (f2 high/low, f1 high/low)."""
         positive, negative = self.contour_levels_for(trace)
         colour_pos, colour_neg = self.contour_colours(trace)
-        for levels, colour, wanted in (
-            (positive, colour_pos, self._draws_positive(trace)),
-            (negative, colour_neg, self._draws_negative(trace)),
-        ):
-            if not wanted or not levels:
-                continue
+        sets = [
+            (levels, colour)
+            for levels, colour, wanted in (
+                (positive, colour_pos, self._draws_positive(trace)),
+                (negative, colour_neg, self._draws_negative(trace)),
+            )
+            if wanted and levels
+        ]
+        if not sets:
+            return
+        lines = self._contour_lines(
+            trace, [level for levels, _c in sets for level in levels],
+            f2_view, f1_view,
+        )
+        for levels, colour in sets:
+            segments = [[lines[level][0]] for level in levels]
+            kinds = [[lines[level][1]] for level in levels]
+            if not any(seg[0].size for seg in segments):
+                continue   # nothing at these levels inside the view
             # linestyles is passed explicitly, so matplotlib's own habit of
             # dashing negative levels of a one-colour contour does not apply:
             # the sign is carried by colour, and the line style stays the
             # user's.
-            ax.contour(
-                trace.ppm_f2, trace.ppm_f1, trace.matrix,
-                levels=levels, colors=colour,
-                linewidths=trace.line_width, linestyles=trace.line_style,
-                alpha=self._opacity,
+            ContourSet(
+                ax, levels, segments, kinds,
+                colors=colour, linewidths=trace.line_width,
+                linestyles=trace.line_style, alpha=self._opacity,
             )
 
     def _name_colour_2d(self, trace) -> str:

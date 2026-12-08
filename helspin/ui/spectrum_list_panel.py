@@ -51,7 +51,7 @@ class SpectrumListPanel(QWidget):
     # Negative-contour colour of a 2D spectrum: "#rrggbb", or "" to return to
     # automatic (the complement of its colour).
     negativeColorChangeRequested = Signal(int, str)
-    # Whether a 2D spectrum's negative contours are drawn: Shown / Not shown.
+    # Whether a 2D spectrum's negative contours are drawn: Show / Hide.
     negativeVisibilityChanged = Signal(int, bool)
 
     def __init__(self, parent=None):
@@ -136,13 +136,13 @@ class SpectrumListPanel(QWidget):
             "so it stays visible on white."
         )
         neg_menu = QMenu(self._neg_color_button)
-        # Shown / Not shown first: whether this spectrum's negative contours
+        # Show / Hide first: whether this spectrum's negative contours
         # are drawn at all. Exactly one is ticked.
         neg_menu.addSection("Negative contours")
         visibility = QActionGroup(neg_menu)
         visibility.setExclusive(True)
-        self._neg_shown_action = neg_menu.addAction("Shown")
-        self._neg_hidden_action = neg_menu.addAction("Not shown")
+        self._neg_shown_action = neg_menu.addAction("Show")
+        self._neg_hidden_action = neg_menu.addAction("Hide")
         for action, shown in ((self._neg_shown_action, True),
                               (self._neg_hidden_action, False)):
             action.setCheckable(True)
@@ -444,7 +444,7 @@ class SpectrumListPanel(QWidget):
         self._neg_hidden_action.setChecked(not shown)
         # The button says so when this spectrum's negatives are off, so the
         # state is visible without opening the menu.
-        self._neg_color_button.setText("Neg colour" if shown else "Neg not shown")
+        self._neg_color_button.setText("Neg colour" if shown else "Neg hidden")
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         self._scale_spin.setEnabled(enabled)

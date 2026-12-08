@@ -119,7 +119,11 @@ def inline(text: str) -> str:
     # Superscript digits used for nuclei: 1H, 13C. The built-in fonts have no
     # glyphs for the Unicode superscript characters and would draw solid black
     # boxes, so they are converted to real superscript markup instead.
-    for uni, plain in (("\u00b9", "1"), ("\u00b2", "2"), ("\u00b3", "3")):
+    # All ten digits: 15N has a superscript 5, which drew a black box while
+    # only 1-3 were converted.
+    superscripts = {"\u2070": "0", "\u00b9": "1", "\u00b2": "2", "\u00b3": "3",
+                    **{chr(0x2070 + d): str(d) for d in range(4, 10)}}
+    for uni, plain in superscripts.items():
         text = text.replace(uni, f"<super>{plain}</super>")
     # Same problem for subscript digits (I0, CH2) and the Unicode minus sign.
     for digit in range(10):

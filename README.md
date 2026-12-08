@@ -235,7 +235,7 @@ Reports, per experiment, whether a plottable spectrum is present.
 | `ui/dataset_model.py` | lazy `QAbstractItemModel`: data root → sample → expno, async population, deferred per-row `acqus` probes, drag source, `refresh()` |
 | `ui/dataset_filter.py` | type-to-filter on sample name / PULPROG, index-backed so it reaches unexpanded samples |
 | `ui/browser.py` | the browser widget: filter box + tree, right-click Refresh / Refresh All, wires model to a `QThreadPool` |
-| `ui/adjustment_bar.py` | bottom ppm-range bar: Full / typed range / recent ranges |
+| `ui/adjustment_bar.py` | bottom ppm-range bar: Full / Left / Right halves / typed range / recent ranges |
 | `ui/canvas_placeholder.py` | honest stand-in for the centre panel until a figure is created |
 | `ui/box_canvas.py` | renders a `Project`'s boxes/slots and is the real drag-and-drop target |
 | `ui/new_figure_dialog.py` | dimensionality/count/arrangement dialog over `domain.layout` |

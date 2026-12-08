@@ -1,7 +1,8 @@
 """The bottom adjustment bar.
 
 Permanently visible ppm range control (handoff 4.3.0): "Full" fits to the
-union of loaded spectra, two typed fields set an exact range, and recent
+union of loaded spectra, "Left" / "Right" show its left or right half, two
+typed fields set an exact range, and recent
 ranges are remembered. Disabled until a figure with at least one linked group
 exists -- there is nothing to adjust yet, and a live control with nothing
 behind it invites confusion rather than preventing it.
@@ -31,8 +32,35 @@ from ..core.settings import load_recent_ranges, save_recent_ranges
 MAX_RECENT_RANGES = 8
 
 
+def fit_button_to_text(button: QPushButton) -> None:
+    """Make a push button as wide as its text needs, never wider than before.
+
+    Qt's Fusion and Windows styles give every text button at least 80 px, so
+    "Full" took as much room as "Apply F1". This bar decides the window's
+    minimum width -- in 2D it was already 1229 px -- and adding Left / Right
+    at 80 px each pushed it past 1400, wider than many laptop screens.
+
+    The padding is the STYLE's own, measured on a probe text long enough to
+    be past the 80 px floor: native margins and bezel on macOS, Windows and
+    Fusion alike, without guessing pixel values per platform.
+    """
+    text = button.text()
+    natural = button.sizeHint().width()
+    probe = "M" * 24
+    metrics = button.fontMetrics()
+    button.setText(probe)
+    padding = button.sizeHint().width() - metrics.horizontalAdvance(probe)
+    button.setText(text)
+    # Half an average character of air on top: the style's padding alone leaves
+    # a short word touching the bevel.
+    air = (metrics.averageCharWidth() + 1) // 2
+    button.setMaximumWidth(
+        min(natural, metrics.horizontalAdvance(text) + max(padding, 0) + air)
+    )
+
+
 class AdjustmentBar(QWidget):
-    """ppm  [ Full ]  [ left ] to [ right ]     recent ranges ▾
+    """ppm  [ Full ] [ Left ] [ Right ]  [ left ] to [ right ]  recent ranges ▾
 
     Emits rangeChanged(left, right) when the user confirms a typed range or
     presses Full. Never emits an invalid (left <= right) range -- the same
@@ -43,6 +71,7 @@ class AdjustmentBar(QWidget):
     rangeChanged = Signal(float, float)
     f1RangeChanged = Signal(float, float)   # 2D indirect dimension
     fullRequested = Signal()
+    halfRequested = Signal(str)             # "left" or "right"
     zoomModeChanged = Signal(bool)
     yZoomModeChanged = Signal(bool)
 
@@ -61,6 +90,29 @@ class AdjustmentBar(QWidget):
 
         self._full_button = QPushButton("Full")
         self._full_button.clicked.connect(self._on_full_clicked)
+        self._full_button.setToolTip("Show every spectrum in full, in every axis.")
+
+        # Halves of what Full shows, beside it. On a 1H axis Left is the
+        # amide/aromatic side (15N HSQC) and Right the aliphatic/methyl side
+        # (methyl HMQC); halves of the data, so any nucleus works.
+        self._left_half_button = QPushButton("Left")
+        self._left_half_button.setToolTip(
+            "Show the LEFT half of the full ppm range (F2 in 2D):\n"
+            "the high-ppm side, e.g. amides in a 15N HSQC.\n"
+            "In 2D, F1 is shown in full."
+        )
+        self._left_half_button.clicked.connect(
+            lambda: self.halfRequested.emit("left")
+        )
+        self._right_half_button = QPushButton("Right")
+        self._right_half_button.setToolTip(
+            "Show the RIGHT half of the full ppm range (F2 in 2D):\n"
+            "the low-ppm side, e.g. methyls in a methyl HMQC.\n"
+            "In 2D, F1 is shown in full."
+        )
+        self._right_half_button.clicked.connect(
+            lambda: self.halfRequested.emit("right")
+        )
 
         self._left_spin = QDoubleSpinBox()
         self._left_spin.setRange(-1000.0, 1000.0)
@@ -113,6 +165,8 @@ class AdjustmentBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
         layout.addWidget(self._full_button)
+        layout.addWidget(self._left_half_button)
+        layout.addWidget(self._right_half_button)
         self._ppm_label = QLabel("ppm  left")
         layout.addWidget(self._ppm_label)
         layout.addWidget(self._left_spin)
@@ -176,6 +230,13 @@ class AdjustmentBar(QWidget):
         layout.addWidget(self._f1_right)
         layout.addWidget(self._f1_apply)
 
+        for button in (
+            self._full_button, self._left_half_button,
+            self._right_half_button, self._apply_button,
+            self._zoom_toggle, self._y_zoom_toggle, self._f1_apply,
+        ):
+            fit_button_to_text(button)
+
         self.set_mode("1D")
         self.set_enabled_for_figure(False)
 
@@ -185,6 +246,8 @@ class AdjustmentBar(QWidget):
         """Disabled entirely until a figure with a link group exists."""
         for widget in (
             self._full_button,
+            self._left_half_button,
+            self._right_half_button,
             self._left_spin,
             self._right_spin,
             self._apply_button,

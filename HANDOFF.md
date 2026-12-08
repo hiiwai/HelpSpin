@@ -983,7 +983,33 @@ style); parent it to the window after the toolbar so it outlives the buttons.
   and sessions from before 0.9.30 have no key and read as automatic. In
   Preferences `_NegativeSwatch` shows the DRAWN colour (complement, made
   visible) and follows the positive swatch's `colorChanged` while Auto.
-- **`Trace.show_negative`** (0.9.30): per-spectrum Shown / Not shown from
+- **`Trace.show_negative`** (0.9.30): per-spectrum Show / Hide (wording 0.9.31; was Shown / Not shown) from
   the Neg colour menu, ANDed with the canvas-wide sign in
   `_draws_negative(trace)`. Name colour and the +/- key use the per-trace
   answers, so a spectrum with hidden negatives gets no "-" key.
+- **2D contours are cropped to the view and cached** (0.9.31). `_draw_contours`
+  takes the view (f2, f1); `_contour_lines` contours only
+  `crop_slice(...)` of the matrix (view + CONTOUR_CROP_MARGIN points) with
+  contourpy's serial generator -- the one `ax.contour` uses -- and draws a
+  `ContourSet(ax, levels, segs, kinds)`. INVARIANT: every change of the 2D
+  axis limits must go through `_redraw` (all current paths do: ranges, wheel
+  and box zoom, halves, undo, sessions). Setting xlim/ylim on the 2D axes
+  without a redraw would show the edge of the cropped contours.
+- `_ContourCache` per trace (keyed by id, checked by IDENTITY of trace,
+  matrix, ppm_f1, ppm_f2): `_MapStats` (noise, peak, range) once per matrix;
+  lines per level for one window. A reload assigns new arrays -- never modify
+  a trace's matrix in place, or the cache serves stale contours. Lines not
+  asked for by the latest redraw are dropped; traces no longer on the canvas
+  are pruned at the top of every `_redraw`.
+- Threaded contourpy was measured and NOT used: chunking splits lines at
+  chunk edges (exports would differ) and the serial generator holds the GIL
+  (2 threads: -20 % only).
+- **Left / Right** (0.9.31): `SpectrumCanvas.half_range(side)` halves
+  `ppm_bounds()` (1D) or `f2_bounds()` (2D, F1 to full), one undo step, emits
+  `viewChanged` so the main window syncs the boxes.
+- **The bottom bar sets the window's minimum width** (2D ~1205 px in 0.9.31).
+  Its push buttons go through `fit_button_to_text` (text + the style's own
+  padding, measured on a long probe, + half a character), never wider than
+  Qt's natural 80 px. A new widget there widens every user's minimum
+  window: measure `minimumSizeHint()` in 2D before and after
+  (`test_left_and_right_do_not_widen_the_window`).

@@ -14,7 +14,7 @@ bottom.
     |  (left panel) |                                             |
     |               |                                             |
     +---------------+---------------------------------------------+
-    |  ppm  [Full]  [ left ] to [ right ]      recent ranges v    |  <- adjustment bar
+    |  ppm  [Full][Left][Right]  [ left ] to [ right ]  recent v |  <- adjustment bar
     +-----------------------------------------------------------+
 
 Everything left of "Preferences" and below the canvas is real and tested,
@@ -165,6 +165,9 @@ class MainWindow(QMainWindow):
         self._adjustment_bar.set_enabled_for_figure(True)
         self._adjustment_bar.rangeChanged.connect(self._on_main_range)
         self._adjustment_bar.fullRequested.connect(self._on_full_range)
+        # Left / Right: the canvas emits viewChanged, which puts the new range
+        # in the boxes through _sync_ranges_from_canvas.
+        self._adjustment_bar.halfRequested.connect(self._canvas.half_range)
         self._adjustment_bar.f1RangeChanged.connect(self._canvas.set_f1_range)
         self._adjustment_bar.zoomModeChanged.connect(self._canvas.set_zoom_mode)
         self._adjustment_bar.yZoomModeChanged.connect(

@@ -817,7 +817,7 @@ def test_preferences_ok_applies_and_saves_the_negative_colours(
     assert settings_module.load_slot_styles()[0]["neg_color"] == "#117733"
 
 
-# --- Neg colour menu: Shown / Not shown, per spectrum (0.9.30) -------------
+# --- Neg colour menu: Show / Hide, per spectrum (0.9.30; wording 0.9.31) ---
 
 
 def test_one_spectrums_negatives_can_be_hidden(qtbot):
@@ -863,7 +863,7 @@ def test_hidden_negatives_survive_session_and_undo(qtbot):
     assert canvas.traces[0].show_negative is False
 
 
-def test_neg_colour_menu_has_shown_and_not_shown(qtbot):
+def test_neg_colour_menu_has_show_and_hide(qtbot):
     panel = SpectrumListPanel()
     qtbot.addWidget(panel)
     panel.set_mode("2D")
@@ -873,13 +873,15 @@ def test_neg_colour_menu_has_shown_and_not_shown(qtbot):
     got = []
     panel.negativeVisibilityChanged.connect(lambda i, v: got.append((i, v)))
 
+    assert panel._neg_shown_action.text() == "Show"
+    assert panel._neg_hidden_action.text() == "Hide"
     assert panel._neg_shown_action.isChecked()
     assert not panel._neg_hidden_action.isChecked()
     assert panel._neg_color_button.text() == "Neg colour"
 
     panel._list.setCurrentRow(1)            # the menu follows the selection
     assert panel._neg_hidden_action.isChecked()
-    assert panel._neg_color_button.text() == "Neg not shown"
+    assert panel._neg_color_button.text() == "Neg hidden"
 
     panel._neg_shown_action.trigger()
     panel._neg_hidden_action.trigger()
@@ -891,6 +893,6 @@ def test_neg_shown_menu_reaches_the_canvas(qtbot, window):
     _load_2d(qtbot, window, "/d/a")
     window._spectrum_list._neg_hidden_action.trigger()
     assert window._canvas.traces[0].show_negative is False
-    assert window._spectrum_list._neg_color_button.text() == "Neg not shown"
+    assert window._spectrum_list._neg_color_button.text() == "Neg hidden"
     window._spectrum_list._neg_shown_action.trigger()
     assert window._canvas.traces[0].show_negative is True
