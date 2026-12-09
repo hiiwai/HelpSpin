@@ -866,24 +866,35 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message, 15000)
 
     def _on_add(self, index_a: int, index_b: int) -> None:
-        if self._canvas.add_spectra(index_a, index_b):
-            self.statusBar().showMessage("Added sum spectrum", 5000)
-        else:
-            self.statusBar().showMessage(
-                "Could not add: pick two different 1D spectra that overlap "
-                "in ppm",
-                6000,
-            )
+        self._on_combine(index_a, index_b, "+")
 
     def _on_subtract(self, index_a: int, index_b: int) -> None:
-        if self._canvas.subtract(index_a, index_b):
-            self.statusBar().showMessage("Added difference spectrum", 5000)
-        else:
+        self._on_combine(index_a, index_b, "-")
+
+    def _on_combine(self, index_a: int, index_b: int, op: str) -> None:
+        """Subtract or Add, 1D or 2D, with the reason when it cannot be done.
+
+        Before 0.9.32 a refusal always said "pick two different 1D spectra",
+        which was also the only answer to two 2D maps -- easy to miss, and
+        wrong as soon as 2D could be combined.
+        """
+        canvas = self._canvas
+        made = (canvas.add_spectra if op == "+" else canvas.subtract)(
+            index_a, index_b
+        )
+        verb = "add" if op == "+" else "subtract"
+        if not made:
             self.statusBar().showMessage(
-                "Could not subtract: pick two different 1D spectra that "
-                "overlap in ppm",
-                6000,
+                f"Could not {verb}: {canvas.combine_refusal}", 8000
             )
+            return
+        message = (
+            "Added sum spectrum" if op == "+" else "Added difference spectrum"
+        )
+        if op == "-" and canvas.mode() == "2D" and canvas.combine_showed_negatives:
+            message += " \u2014 negative contours switched on (Pos + Neg)"
+        self._sync_contour_sign_buttons()
+        self.statusBar().showMessage(message, 6000)
 
     def _normalise_noise(self) -> None:
         """Equalise noise levels so peak heights are directly comparable."""

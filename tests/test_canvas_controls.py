@@ -1415,13 +1415,17 @@ def test_subtract_refuses_unknown_indexes(qtbot):
     assert canvas.subtract(0, 9) is False
 
 
-def test_subtract_refuses_2d_spectra(qtbot):
+def test_subtract_combines_2d_spectra(qtbot):
+    """Refused before 0.9.32 ("not supported yet"); now a derived 2D map.
+    The full behaviour is in test_2d_combine.py."""
     canvas = SpectrumCanvas(reader=Reader2D())
     canvas.handle_mime_data(
         mime_for(item2d(path="/d/a"), item2d(path="/d/b", label="B"))
     )
     qtbot.waitUntil(lambda: len(canvas.traces) == 2, timeout=3000)
-    assert canvas.subtract(0, 1) is False
+    assert canvas.subtract(0, 1) is True
+    derived = canvas.traces[2]
+    assert derived.is_2d and derived.is_difference
 
 
 def test_list_panel_emits_subtract_for_two_selected(qtbot):

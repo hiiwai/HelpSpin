@@ -480,6 +480,98 @@ def combine_arrays(ppm_a, int_a, scale_a, ppm_b, int_b, scale_b, op):
     return common, (ya + yb if op == "+" else ya - yb)
 
 
+def _common_axis(axis_a, axis_b):
+    """The shared axis over the overlap of two ppm axes, by the 1D rule.
+
+    Descending, as ppm axes are, spanning only the ppm range both cover, with
+    as many points as the longer of the two -- what combine_arrays does for
+    one dimension. None when they do not overlap or an axis is too short to
+    contour (fewer than two points).
+    """
+    a = np.asarray(axis_a, dtype=np.float64)
+    b = np.asarray(axis_b, dtype=np.float64)
+    if a.size < 2 or b.size < 2:
+        return None
+    lo = max(float(np.nanmin(a)), float(np.nanmin(b)))
+    hi = min(float(np.nanmax(a)), float(np.nanmax(b)))
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        return None
+    return np.linspace(hi, lo, max(a.size, b.size))
+
+
+def _resample_along(values, axis, new_axis, along: int):
+    """Linear interpolation of a 2D array along one axis (0 rows, 1 columns).
+
+    Two of these, one per dimension, are exact bilinear interpolation. A new
+    point that coincides with an old one gets that point's value unchanged
+    (weight 0), so resampling onto the same grid changes nothing.
+    ``new_axis`` must lie within ``axis``: callers pass a common axis built
+    from the overlap, never extrapolating.
+    """
+    axis = np.asarray(axis, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    if axis[0] > axis[-1]:                 # np.interp needs ascending
+        axis = axis[::-1]
+        values = np.flip(values, axis=along)
+    n = axis.size
+    position = np.interp(np.asarray(new_axis, dtype=np.float64), axis,
+                         np.arange(n, dtype=np.float64))
+    lower = np.clip(np.floor(position).astype(np.intp), 0, n - 2)
+    weight = position - lower
+    first = np.take(values, lower, axis=along)
+    second = np.take(values, lower + 1, axis=along)
+    shape = [1, 1]
+    shape[along] = weight.size
+    weight = weight.reshape(shape)
+    return first * (1.0 - weight) + second * weight
+
+
+def combine_maps(f1_a, f2_a, map_a, scale_a, f1_b, f2_b, map_b, scale_b, op):
+    """A op B for two 2D maps. Returns (ppm_f1, ppm_f2, matrix) or None.
+
+    The 2D form of combine_arrays, by the same rules: each map is multiplied
+    by its own Y scale first, so the result reflects what is on screen; both
+    are put on a common grid covering only the ppm region they BOTH span, in
+    F1 and in F2, with as many points per axis as the larger map. Never index
+    by index -- two maps rarely share a grid, and that would subtract
+    different chemical shifts.
+
+    Two maps on the SAME grid -- a titration series, acquired and processed
+    alike -- are combined point by point on that grid, with no interpolation
+    at all. Module-level and array-only so the canvas, a session restore and
+    a Refresh run the identical calculation. None when the maps do not
+    overlap in both dimensions, or a map is not two-dimensional.
+    """
+    f1_a = np.asarray(f1_a, dtype=np.float64)
+    f2_a = np.asarray(f2_a, dtype=np.float64)
+    f1_b = np.asarray(f1_b, dtype=np.float64)
+    f2_b = np.asarray(f2_b, dtype=np.float64)
+    map_a = np.asarray(map_a, dtype=np.float64)
+    map_b = np.asarray(map_b, dtype=np.float64)
+    if (map_a.ndim != 2 or map_b.ndim != 2
+            or map_a.shape != (f1_a.size, f2_a.size)
+            or map_b.shape != (f1_b.size, f2_b.size)):
+        return None
+    if np.array_equal(f1_a, f1_b) and np.array_equal(f2_a, f2_b):
+        if f1_a.size < 2 or f2_a.size < 2:
+            return None
+        part_a, part_b = map_a * scale_a, map_b * scale_b
+        return (f1_a.copy(), f2_a.copy(),
+                part_a + part_b if op == "+" else part_a - part_b)
+    f1 = _common_axis(f1_a, f1_b)
+    f2 = _common_axis(f2_a, f2_b)
+    if f1 is None or f2 is None:
+        return None
+
+    def on_common_grid(f1_axis, f2_axis, values, scale):
+        rows = _resample_along(values, f1_axis, f1, along=0)
+        return _resample_along(rows, f2_axis, f2, along=1) * scale
+
+    part_a = on_common_grid(f1_a, f2_a, map_a, scale_a)
+    part_b = on_common_grid(f1_b, f2_b, map_b, scale_b)
+    return f1, f2, (part_a + part_b if op == "+" else part_a - part_b)
+
+
 class SpectrumCanvas(QWidget):
     """A matplotlib canvas that accepts dataset drops and plots them.
 
@@ -1619,6 +1711,11 @@ class SpectrumCanvas(QWidget):
                 continue
             if trace.path in self._reloading:
                 continue
+            if trace.is_difference:
+                # No file behind it: reading "a::-::b" failed and Refresh
+                # reported a difference as unreadable. It is recomputed when
+                # a source it was made from is re-read (_replace_data).
+                continue
             old = getattr(trace, "source_stamp", None)
             task = _LoadTask(self._reader, trace.path, trace.label,
                              2 if trace.is_2d else 1, reload_from=old or ())
@@ -1655,6 +1752,7 @@ class SpectrumCanvas(QWidget):
             for name, value in fields.items():
                 setattr(trace, name, value)
             trace.source_stamp = self._stamps.pop(path, None)
+            self._rebuild_derived_from(trace.path)
             self._stack_step = None      # lane spacing follows the data
             self._redraw()
             self.tracesChanged.emit()
@@ -3000,12 +3098,18 @@ class SpectrumCanvas(QWidget):
 
     def _combine(self, index_a: int, index_b: int, op: str,
                  label: str | None = None) -> bool:
+        """A op B as a new derived trace; False (and combine_refusal says
+        why) when it cannot be made."""
         n = len(self._traces)
         if not (0 <= index_a < n and 0 <= index_b < n) or index_a == index_b:
+            self.combine_refusal = "pick two different spectra"
             return False
         a, b = self._traces[index_a], self._traces[index_b]
-        if a.is_2d or b.is_2d:
-            return False   # 2D differences are not supported yet
+        if a.is_2d != b.is_2d:
+            self.combine_refusal = "a 1D and a 2D spectrum cannot be combined"
+            return False
+        if a.is_2d:
+            return self._combine_2d(a, b, op, label)
 
         # y_scale is applied first, so a difference taken after "Same noise"
         # or manual scaling reflects what is actually on screen.
@@ -3013,6 +3117,7 @@ class SpectrumCanvas(QWidget):
             a.ppm, a.intensity, a.y_scale, b.ppm, b.intensity, b.y_scale, op
         )
         if result is None:
+            self.combine_refusal = "the two spectra do not overlap in ppm"
             return False   # no overlap in ppm at all
         common, combined = result
         self.push_undo()
@@ -3041,6 +3146,99 @@ class SpectrumCanvas(QWidget):
         self._redraw()
         self.tracesChanged.emit()
         return True
+
+    # Why the last Subtract / Add was refused, as the end of a sentence for
+    # the status bar ("Could not subtract: <this>").
+    combine_refusal = ""
+
+    def _combine_2d(self, a, b, op: str, label: str | None) -> bool:
+        """A op B for two 2D maps: a derived map with its own contours.
+
+        Each map's Y scale is applied first, as in 1D. A DIFFERENCE map is
+        mostly about where it goes negative, so if only positive contours are
+        shown the canvas switches to Pos + Neg -- in the same undo step, so a
+        single Ctrl+Z takes back both. A sum keeps the sign setting.
+        """
+        result = combine_maps(
+            a.ppm_f1, a.ppm_f2, a.matrix, a.y_scale,
+            b.ppm_f1, b.ppm_f2, b.matrix, b.y_scale, op,
+        )
+        if result is None:
+            self.combine_refusal = (
+                "the two maps do not overlap in both F1 and F2"
+            )
+            return False
+        f1, f2, combined = result
+        self.push_undo()
+        self.combine_showed_negatives = False
+        if op == "-" and self._contour_sign == self.CONTOUR_POSITIVE:
+            self._contour_sign = self.CONTOUR_BOTH
+            self.combine_showed_negatives = True
+
+        symbol = "+" if op == "+" else "\u2212"
+        slot = self._slot_styles[len(self._traces) % len(self._slot_styles)]
+        self._traces.append(
+            Trace(
+                path=Path(f"{a.path}::{op}::{b.path}"),
+                label=label or f"\u0394  {a.label}  {symbol}  {b.label}",
+                ppm=np.asarray([]),
+                intensity=np.asarray([]),
+                color=slot["color"],
+                line_width=slot["width"],
+                line_style=slot["style"],
+                is_2d=True,
+                matrix=combined,
+                ppm_f1=f1,
+                ppm_f2=f2,
+                is_difference=True,
+                source_a=a.path,
+                source_b=b.path,
+                operation=op,
+                source_scales=(a.y_scale, b.y_scale),
+            )
+        )
+        self._redraw()
+        self.tracesChanged.emit()
+        return True
+
+    # Set by a 2D Subtract that switched Pos -> Pos + Neg, so the window can
+    # say so and re-light the sign buttons.
+    combine_showed_negatives = False
+
+    def _rebuild_derived_from(self, path) -> None:
+        """Recompute every difference or sum made from ``path``.
+
+        Called after Refresh re-read that spectrum. The recipe is the one the
+        derived trace carries -- sources, operator, and the scales they had
+        when it was made, exactly what a session restore uses -- so a
+        reprocessed source gives the difference it would have given then.
+        Left alone when a source is no longer on the canvas.
+        """
+        by_path = {t.path: t for t in self._traces if not t.is_difference}
+        for derived in self._traces:
+            if not derived.is_difference:
+                continue
+            if path not in (derived.source_a, derived.source_b):
+                continue
+            a = by_path.get(derived.source_a)
+            b = by_path.get(derived.source_b)
+            if a is None or b is None or a.is_2d != b.is_2d:
+                continue
+            scale_a, scale_b = derived.source_scales
+            if a.is_2d:
+                result = combine_maps(
+                    a.ppm_f1, a.ppm_f2, a.matrix, scale_a,
+                    b.ppm_f1, b.ppm_f2, b.matrix, scale_b, derived.operation,
+                )
+                if result is not None:
+                    derived.ppm_f1, derived.ppm_f2, derived.matrix = result
+            else:
+                result = combine_arrays(
+                    a.ppm, a.intensity, scale_a,
+                    b.ppm, b.intensity, scale_b, derived.operation,
+                )
+                if result is not None:
+                    derived.ppm, derived.intensity = result
 
     def set_show_pulse_program(self, show: bool) -> None:
         self._show_pulprog = bool(show)
@@ -3456,7 +3654,8 @@ class SpectrumCanvas(QWidget):
         if not source_a or not source_b:
             return None        # saved before 0.4.2: no recipe was recorded
         by_path = {
-            str(t.path): t for t in slots if t is not None and not t.is_2d
+            str(t.path): t for t in slots
+            if t is not None and t.is_2d == bool(entry.get("is_2d"))
         }
         a, b = by_path.get(str(source_a)), by_path.get(str(source_b))
         if a is None or b is None:
@@ -3468,27 +3667,63 @@ class SpectrumCanvas(QWidget):
         except (TypeError, ValueError, IndexError):
             scale_a, scale_b = a.y_scale, b.y_scale
 
-        result = combine_arrays(
-            a.ppm, a.intensity, scale_a,
-            b.ppm, b.intensity, scale_b,
-            entry.get("operation", "-"),
-        )
-        if result is None:
-            return None
-        common, combined = result
+        if entry.get("is_2d"):
+            result = combine_maps(
+                a.ppm_f1, a.ppm_f2, a.matrix, scale_a,
+                b.ppm_f1, b.ppm_f2, b.matrix, scale_b,
+                entry.get("operation", "-"),
+            )
+            if result is None:
+                return None
+            f1, f2, combined = result
+            trace = Trace(
+                path=Path(entry["path"]),
+                label=entry["label"],
+                ppm=np.asarray([]),
+                intensity=np.asarray([]),
+                color=entry["color"],
+                is_2d=True,
+                matrix=combined,
+                ppm_f1=f1,
+                ppm_f2=f2,
+                is_difference=True,
+                source_a=Path(source_a),
+                source_b=Path(source_b),
+                operation=entry.get("operation", "-"),
+                source_scales=(scale_a, scale_b),
+            )
+            trace.contour_levels = int(entry.get("contour_levels", 12))
+            trace.contour_factor = float(entry.get("contour_factor", 1.3))
+            trace.contour_base_sigma = float(
+                entry.get("contour_base_sigma", 4.0)
+            )
+            negative = entry.get("color_negative")
+            trace.color_negative = (
+                negative if isinstance(negative, str) and negative else None
+            )
+            trace.show_negative = entry.get("show_negative", True) is not False
+        else:
+            result = combine_arrays(
+                a.ppm, a.intensity, scale_a,
+                b.ppm, b.intensity, scale_b,
+                entry.get("operation", "-"),
+            )
+            if result is None:
+                return None
+            common, combined = result
 
-        trace = Trace(
-            path=Path(entry["path"]),
-            label=entry["label"],
-            ppm=common,
-            intensity=combined,
-            color=entry["color"],
-            is_difference=True,
-            source_a=Path(source_a),
-            source_b=Path(source_b),
-            operation=entry.get("operation", "-"),
-            source_scales=(scale_a, scale_b),
-        )
+            trace = Trace(
+                path=Path(entry["path"]),
+                label=entry["label"],
+                ppm=common,
+                intensity=combined,
+                color=entry["color"],
+                is_difference=True,
+                source_a=Path(source_a),
+                source_b=Path(source_b),
+                operation=entry.get("operation", "-"),
+                source_scales=(scale_a, scale_b),
+            )
         trace.line_width = float(entry.get("line_width", 0.8))
         trace.line_style = entry.get("line_style", "-")
         trace.visible = bool(entry.get("visible", True))

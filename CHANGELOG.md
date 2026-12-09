@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.9.32 - 2026-12-09 (test build -- not published until confirmed)
+
+### Added: Subtract and Add for 2D maps
+
+Select two 2D spectra and press **Subtract** or **Add**: the result is a new
+2D map, **Δ A − B** or **Δ A + B**, by the same rules as in 1D. Before 0.9.32
+both buttons refused 2D maps, and the only sign was a status message asking
+for "two different 1D spectra".
+
+- Each map's Y scale is applied first, so the result is what is on screen.
+- Only the region both maps cover, in F1 and in F2, on a common grid with as
+  many points per axis as the larger map -- never index by index.
+- Maps on the same grid (a titration series) are combined point by point,
+  with no interpolation.
+- A difference switches Pos-only contours to Pos + Neg, in the same undo
+  step, and the status bar says so. A sum keeps the setting.
+- Sessions rebuild the map from its recipe, with its contour settings.
+
+### Fixed: Refresh All with a difference or sum on the plot
+
+Refresh tried to re-read a difference from its made-up path ("a::-::b"),
+which the reader cannot do, so every 1D difference was reported as
+unreadable. Differences and sums (1D and 2D) are now skipped by the file
+check and recomputed when a spectrum they were made from is re-read, with the
+scales they were made with -- as a session restore does.
+
+### Changed: messages when Subtract / Add cannot be done
+
+The status bar now gives the reason: the spectra do not overlap (in 2D: in
+both F1 and F2), a 1D and a 2D spectrum were selected, or the same spectrum
+was selected twice.
+
+### Fixed: Greek letters in the manual PDF
+
+"Base σ" (and the new "Δ A − B") printed with a gap or a box: the PDF's
+built-in fonts have no Greek. Greek letters are now set in DejaVu Sans
+(shipped with matplotlib) and embedded, so every viewer shows them.
+
+1660 tests (27 new).
+
 ## 0.9.31 - 2026-12-08 (test build -- not published until confirmed)
 
 ### Added: Left / Right buttons next to Full

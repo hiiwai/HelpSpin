@@ -103,6 +103,49 @@ def styles():
     return s
 
 
+_GREEK_FACE = None
+
+
+def greek_font() -> str:
+    """Font face for Greek letters: DejaVu Sans, embedded, else Symbol.
+
+    DejaVu Sans ships with matplotlib, which HelSpin already requires, so it
+    is there wherever this script runs. Registered as a family, so a Greek
+    letter inside **bold** comes out bold too. Symbol is the fallback: it has
+    the glyphs, but is not embedded, so how it shows depends on the viewer.
+    """
+    global _GREEK_FACE
+    if _GREEK_FACE is None:
+        try:
+            import os
+
+            import matplotlib
+            from reportlab.lib.fonts import addMapping
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+
+            folder = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+            faces = {
+                (0, 0): "DejaVuSans", (1, 0): "DejaVuSans-Bold",
+                (0, 1): "DejaVuSans-Oblique", (1, 1): "DejaVuSans-BoldOblique",
+            }
+            for name in faces.values():
+                pdfmetrics.registerFont(
+                    TTFont(name, os.path.join(folder, name + ".ttf"))
+                )
+            for (bold, italic), name in faces.items():
+                addMapping("DejaVuSans", bold, italic, name)
+            pdfmetrics.registerFontFamily(
+                "DejaVuSans", normal="DejaVuSans", bold="DejaVuSans-Bold",
+                italic="DejaVuSans-Oblique",
+                boldItalic="DejaVuSans-BoldOblique",
+            )
+            _GREEK_FACE = "DejaVuSans"
+        except Exception:  # noqa: BLE001 -- any failure: the base-14 font
+            _GREEK_FACE = "Symbol"
+    return _GREEK_FACE
+
+
 def inline(text: str) -> str:
     """Markdown inline markup to reportlab's mini-HTML.
 
@@ -125,6 +168,24 @@ def inline(text: str) -> str:
                     **{chr(0x2070 + d): str(d) for d in range(4, 10)}}
     for uni, plain in superscripts.items():
         text = text.replace(uni, f"<super>{plain}</super>")
+    # Greek letters: also absent from the built-in text fonts ("Base σ" and
+    # "Δ A − B" printed with a gap or a box). They are set in an EMBEDDED font
+    # that has them -- see greek_font() -- because the built-in Symbol font is
+    # not embedded, and a viewer that substitutes another font for it (poppler
+    # uses OpenSymbol) can drop the capital Delta.
+    # Inside <b> the BOLD face is named outright: reportlab does not apply
+    # bold to a face set within <b>, so "Base σ" came out with a light σ.
+    face = greek_font()
+    bold = face + "-Bold" if face == "DejaVuSans" else face
+
+    def greek(segment: str, name: str) -> str:
+        return re.sub(r"[\u0370-\u03ff]",
+                      lambda m: f'<font face="{name}">{m.group(0)}</font>',
+                      segment)
+
+    parts = re.split(r"(<b>.*?</b>)", text)
+    text = "".join(greek(part, bold if part.startswith("<b>") else face)
+                   for part in parts)
     # Same problem for subscript digits (I0, CH2) and the Unicode minus sign.
     for digit in range(10):
         text = text.replace(chr(0x2080 + digit), f"<sub>{digit}</sub>")

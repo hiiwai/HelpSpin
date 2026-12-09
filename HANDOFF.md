@@ -686,7 +686,7 @@ the file format. If a third one appears, this is the pattern.
 | Undo/redo | Not implemented. |
 | Sessions | **Done** (0.2.0); differences re-derived from a stored recipe since 0.4.2. `.helspin` files store paths + view state, not arrays. |
 | TopSpin `xcpy` bridge | Not implemented. |
-| Difference spectra | **Done** (0.1.1): select two, press Subtract. Interpolates onto a common ppm axis. |
+| Difference spectra | **Done** (0.1.1): select two, press Subtract. Interpolates onto a common ppm axis. 2D maps from 0.9.32 (`combine_maps`). |
 | PULPROG filter | **Done** (0.4.0): the background index reaches samples that were never expanded. |
 | Preferences persistence | Slot styles persist; window geometry and ppm range do not. |
 | Pseudo-2D | Not handled. |
@@ -1013,3 +1013,19 @@ style); parent it to the window after the toolbar so it outlives the buttons.
   Qt's natural 80 px. A new widget there widens every user's minimum
   window: measure `minimumSizeHint()` in 2D before and after
   (`test_left_and_right_do_not_widen_the_window`).
+- **2D Subtract / Add** (0.9.32): `combine_maps` is the 2D `combine_arrays` --
+  Y scales first, common grid over the F1 x F2 overlap with the larger map's
+  point counts, exact point-by-point when both grids are identical
+  (`np.array_equal` on both axes), bilinear otherwise (`_resample_along`, two
+  passes). Module-level so `_combine_2d`, `_rederive` and
+  `_rebuild_derived_from` compute the same thing.
+- A 2D difference switches the canvas from Pos-only to Both inside the same
+  undo step (`combine_showed_negatives` tells the window to say so).
+- **Derived traces are never re-read by Refresh.** Their path
+  ("a::-::b") is not a file; before 0.9.32 reload_plotted tried, and the
+  real reader reported every 1D difference as unreadable. `_replace_data`
+  calls `_rebuild_derived_from(path)` instead: recomputed from the sources'
+  new data with the recipe's `source_scales`, like a session restore.
+  Differences of differences are not rebuilt (one level only).
+- `combine_refusal` holds the reason for the last refused Subtract/Add; the
+  window's status message is built from it (the old fixed text said "1D").

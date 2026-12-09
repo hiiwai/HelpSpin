@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.31
+Version 0.9.32
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -264,6 +264,31 @@ next start.
 
 The boxes in the spectrum list always show the values of the spectrum
 selected in the list; click another spectrum and they change with it.
+
+### Subtracting and adding spectra
+
+Select two spectra in the list (Ctrl-click, Cmd-click on macOS) and press
+**Subtract** (first − second) or **Add**. The result is a new spectrum,
+named **Δ A − B** or **Δ A + B**, with its own colour, that you can scale,
+hide, export and save in a session like any other. This works for two 1D
+spectra and, from 0.9.32, for two 2D maps.
+
+- Each spectrum's **Y scale** is applied first, so the result is what you see
+  on screen — after **Same noise**, for example.
+- Only the ppm region **both** spectra cover is kept (in 2D: in F1 and in
+  F2), on a shared grid with as many points as the larger spectrum. Spectra
+  are never subtracted point by point by index, which would compare
+  different chemical shifts.
+- Two 2D maps on the **same grid** — a titration series, acquired and
+  processed alike — are combined point by point, with no interpolation.
+- A 2D **difference** is mostly about where it goes negative: if only
+  **Pos** contours are shown, HelSpin switches to **Both** and says so in the
+  status bar. One **Ctrl+Z** takes back both.
+- **Refresh All** recomputes a difference or sum when one of its source
+  spectra was reprocessed, with the scales it was made with. A session
+  rebuilds it the same way.
+- When it cannot be made, the status bar says why: the spectra do not
+  overlap, a 1D and a 2D spectrum were selected, or the same spectrum twice.
 
 ---
 
