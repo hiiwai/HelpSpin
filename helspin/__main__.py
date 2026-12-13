@@ -608,7 +608,10 @@ class MainWindow(QMainWindow):
             self._tract_panel = panel
         panel.set_marker_style(self._canvas.marker_style())
         target = self._tract_target()
-        if target is not None:
+        # The same experiment is NOT read again (0.9.39): pressing TRACT… to
+        # bring the window forward re-read it and reset the field and group
+        # delay to acqus, undoing edits made in the window. Reload does that.
+        if target is not None and not panel.shows(target):
             panel.load(target)
         panel.show()
         panel.raise_()

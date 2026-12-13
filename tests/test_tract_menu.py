@@ -229,9 +229,13 @@ def test_show_tract_loads_the_selection_and_reuses_the_window(qtbot, window, tmp
     qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
     assert panel.data.folder == tract
     assert panel.result.tau_c[1.0][0] == pytest.approx(4.2, abs=0.1)
-    window._show_tract()
-    assert window._tract_panel is panel
+    panel.sp_field.setValue(800.0)                # an edit made in the window
     qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    analysis = panel._analysis
+    window._tract_toolbar_action.trigger()        # pressed again: brought forward
+    assert window._tract_panel is panel
+    assert not panel.busy and panel._analysis is analysis     # not read again
+    assert panel.sp_field.value() == 800.0                    # edit kept
 
 
 def test_tract_window_closes_with_the_main_window(qtbot, window):

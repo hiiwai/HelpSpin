@@ -186,8 +186,11 @@ def load_display_prefs() -> dict:
     # A saved style that is exactly the 0.9.35-0.9.37 default was never a
     # choice -- pressing OK in Preferences saves whatever is shown -- so it
     # is dropped and the current default applies (0.9.38).
+    # Saves from 0.9.39 carry trace_style_v = 2: a style saved by them is a
+    # choice, even if it equals the old default.
     trace = _sanitize_marker_style(parsed.get("trace_style"))
-    if trace and not _is_old_trace_default(trace):
+    if trace and (parsed.get("trace_style_v") == 2
+                  or not _is_old_trace_default(trace)):
         out["trace_style"] = trace
     return out
 
@@ -240,6 +243,7 @@ def save_display_prefs(values: dict) -> None:
     trace = _sanitize_marker_style(values.get("trace_style"))
     if trace:
         keep["trace_style"] = trace
+        keep["trace_style_v"] = 2
     settings = _settings()
     settings.setValue(_DISPLAY_KEY, json.dumps(keep))
     settings.sync()

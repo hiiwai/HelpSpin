@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.38
+Version 0.9.39
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -849,6 +849,14 @@ it reads and fits.
   (parameter set, mode, size, automatic p0) also apply at once, and a number
   box applies on Enter. A parameter set, field or S² change re-calculates τc
   only and is immediate; processing and integration changes re-fit.
+- Numbers can be typed with a decimal point or a decimal comma, whatever the
+  system language; in the S² and baseline-node lists, separate values with
+  ";" or spaces when using decimal commas (0,9; 0,85).
+- The line under the result states the model it was computed with (CSA, θ,
+  r(NH), field) and the run number and time, so every Analyse is visible
+  even when the numbers do not change.
+- Pressing **TRACT…** again for the experiment already open only brings the
+  window forward; your edits stay. **Reload** reads it again.
 - **Reload** reads ser and the vd list again — e.g. while the experiment is
   still acquiring (an incomplete last FID is ignored, with a note).
   **vd list…** uses another list.

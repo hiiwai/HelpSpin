@@ -310,7 +310,8 @@ limit again; anything that grows faster than linearly must be fixed first.
   `SpectrumCanvas.TRACE_STYLE_DEFAULT` (0.9.38: blue #0072b2, 1.0, "-", 0.95;
   0.9.35-0.9.37: black, 0.5, ":", 0.75 -- a saved copy of THAT is dropped on
   load, `settings._is_old_trace_default`, since OK in Preferences saved it
-  without it ever being chosen), set with
+  without it ever being chosen; saves since 0.9.39 carry trace_style_v = 2
+  and are always kept), set with
   `set_cursor_trace_style` from Preferences -> 2D traces, persisted as
   `trace_style` in the display prefs (sanitised like `marker_style`). Invalid
   values are ignored -- a bad stored colour must never reach ax.plot, which
@@ -1129,6 +1130,20 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   macOS clicking a push button or a plot does not take focus, so a typed value
   is never confirmed. `analyse_now` calls interpretText() on every spin box,
   then runs. Do not remove it in favour of auto-apply again.
+- **Parity with the standalone GUI is tested as a user would act**
+  (0.9.39, tests/test_tract_gui_parity.py): every setting typed into its box
+  (keys to the box, no Enter), Analyse clicked, macOS focus policies and a
+  Finnish locale, compared with the oracle using the standalone GUI's
+  mapping (group delay and field from their boxes). It found: a typed '.'
+  dropped in a decimal-comma locale ("1.02" -> 1,000; fixed by
+  `_DecimalSpinBox`, which translates the key on the box AND on its line
+  edit) and "0,85" read as 0 and 85 in the S2 list (`_floats`).
+- A load analyses with GRPDLY and BF1 rounded to the boxes' 3 decimals, so
+  Analyse with nothing changed reproduces the first result exactly.
+- `_on_finished` is try/finally: a display error must never skip
+  `_start_next` (queued edits were silently dropped).
+- `_show_tract` does not re-read the experiment already open
+  (`panel.shows`): it reset field and group delay, undoing window edits.
 - **Data labels are explicit short lines, no word wrap** (0.9.38): wrapped
   QLabels in the form layout inside the scroll area were cut off on macOS.
   Full paths go in tooltips.

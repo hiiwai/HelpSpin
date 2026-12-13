@@ -23,13 +23,16 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QFont, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -84,21 +87,72 @@ PLOT_DPI = 100
 _LIVE_JOBS: set = set()
 
 
+_DECIMAL_COMMA = re.compile(r"[-+]?\d+,\d+")
+
+
 def _floats(text: str) -> tuple[list[float], list[str]]:
-    """Numbers from 'a, b; c d'; (values, unreadable tokens)."""
+    """Numbers from a list such as '1.0, 0.9, 0.85'; (values, unreadable tokens).
+
+    Separators are ';', spaces, and commas -- except a comma between digits
+    with no dot in the number, which is a decimal comma ('0,85'), as typed on
+    a Finnish or German system. '0,85' was read as 0 and 85 before 0.9.39, so
+    S2 = 0,85 silently fell back to 1.0.
+    """
     values, bad = [], []
-    for token in re.split(r"[,;\s]+", text.strip()):
-        if not token:
+    for chunk in re.split(r"[;\s]+", text.strip()):
+        chunk = chunk.strip(",")
+        if not chunk:
             continue
-        try:
-            values.append(float(token))
-        except ValueError:
-            bad.append(token)
+        if "." not in chunk and _DECIMAL_COMMA.fullmatch(chunk):
+            tokens = [chunk.replace(",", ".")]
+        else:
+            tokens = chunk.split(",")
+        for token in tokens:
+            if not token:
+                continue
+            try:
+                values.append(float(token))
+            except ValueError:
+                bad.append(token)
     return values, bad
 
 
+class _DecimalSpinBox(QDoubleSpinBox):
+    """A number box that takes '.' AND ',' as the decimal point.
+
+    Qt follows the system locale: on a Finnish Mac a typed '.' was dropped,
+    so '1.02' became 1,000 -- a wrong value used without any sign (0.9.39).
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Keys reach the text either through the box (the usual path) or
+        # straight to its line edit; both are translated.
+        self.lineEdit().installEventFilter(self)
+
+    def _translated(self, event):
+        """The key event with the other decimal sign swapped in, or None."""
+        text = event.text()
+        point = self.locale().decimalPoint()
+        if text in (".", ",") and text != point:
+            key = Qt.Key_Comma if point == "," else Qt.Key_Period
+            return QKeyEvent(event.type(), key, event.modifiers(), point)
+        return None
+
+    def keyPressEvent(self, event):
+        super().keyPressEvent(self._translated(event) or event)
+
+    def eventFilter(self, obj, event):
+        if obj is self.lineEdit() and event.type() == QEvent.KeyPress:
+            swapped = self._translated(event)
+            if swapped is not None:
+                QApplication.sendEvent(obj, swapped)
+                return True
+        return super().eventFilter(obj, event)
+
+
 def _dspin(lo, hi, val, step=0.1, dec=2, suffix=""):
-    w = QDoubleSpinBox()
+    w = _DecimalSpinBox()
     w.setRange(lo, hi)
     w.setDecimals(dec)
     w.setSingleStep(step)
@@ -141,9 +195,18 @@ class _Job(QRunnable):
     def run(self) -> None:
         try:
             analysis = self.analysis
+            settings = self.settings
             if analysis is None:
                 analysis = TractAnalysis(load_tract(self.path, self.vd_file))
-            result = analysis.run(self.settings)
+                # The group delay and field boxes show 3 decimals; analyse with
+                # exactly what they will show, as the standalone GUI did, so a
+                # later Analyse with nothing changed gives the same numbers.
+                data = analysis.data
+                if settings.grpdly is None:
+                    settings = replace(settings, grpdly=round(data.grpdly, 3))
+                if settings.field_mhz is None:
+                    settings = replace(settings, field_mhz=round(data.bf1, 3))
+            result = analysis.run(settings)
             self.signals.finished.emit(self, analysis, result)
         except TractError as exc:
             self.signals.failed.emit(self, str(exc))
@@ -174,6 +237,7 @@ class TractPanel(QWidget):
         self._last_dir: Path | None = None
         self.error: str = ""
         self._setting_notes: list[str] = []
+        self._runs = 0
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(DEBOUNCE_MS)
@@ -511,6 +575,15 @@ class TractPanel(QWidget):
 
     # ------------------------------------------------------------- loading
     @property
+    def path(self) -> Path | None:
+        """The experiment shown (or being read), None before the first load."""
+        return self._path
+
+    def shows(self, path) -> bool:
+        """True when `path` (expno or procno) is the experiment already open."""
+        return self._path is not None and expno_of(path) == self._path
+
+    @property
     def data(self):
         return self._analysis.data if self._analysis is not None else None
 
@@ -588,22 +661,30 @@ class TractPanel(QWidget):
     def _on_finished(self, job, analysis, result) -> None:
         if not self._finish_job(job):
             return
-        new_data = job.analysis is None
-        previous = self.result
-        self._analysis = analysis
-        self.result = result
-        self.error = ""
-        if new_data:
-            self._show_dataset(analysis.data)
-        if self.chk_auto.isChecked():
-            self._set_quietly(self.sp_p0, result.p0)
-        physics_only = (not new_data and previous is not None
-                        and previous.settings.integration_key(analysis.data)
-                        == result.settings.integration_key(analysis.data))
-        self._show_result(physics_only)
-        if self._want is not None:
-            self._start_next()
-        self.analysisFinished.emit()
+        try:
+            new_data = job.analysis is None
+            previous = self.result
+            self._analysis = analysis
+            self.result = result
+            self.error = ""
+            self._runs += 1
+            if new_data:
+                self._show_dataset(analysis.data)
+            if self.chk_auto.isChecked():
+                self._set_quietly(self.sp_p0, result.p0)
+            physics_only = (not new_data and previous is not None
+                            and previous.settings.integration_key(analysis.data)
+                            == result.settings.integration_key(analysis.data))
+            self._show_result(physics_only)
+        except Exception as exc:                          # noqa: BLE001
+            # Never let a display error stop later runs: before 0.9.39 an
+            # exception here skipped _start_next, so queued edits were lost.
+            self.error = f"{type(exc).__name__}: {exc}"
+            self.notes.setText(f"Could not show the result: {self.error}")
+        finally:
+            if self._want is not None:
+                self._start_next()
+            self.analysisFinished.emit()
 
     def _on_failed(self, job, message: str) -> None:
         if not self._finish_job(job):
@@ -626,6 +707,9 @@ class TractPanel(QWidget):
         if self._want is not None:
             self._start_next()
         self.analysisFinished.emit()
+
+    def _stamp(self) -> str:
+        return f"run {self._runs}, {time.strftime('%H:%M:%S')}"
 
     @staticmethod
     def _set_quietly(widget, value) -> None:
@@ -657,10 +741,15 @@ class TractPanel(QWidget):
         r = self.result
         s2 = r.main_s2
         t, e, _ = r.tau_c[s2]
+        st = r.settings
+        # The model used is stated with the result, and every run is stamped,
+        # so a recalculation is visible even when the numbers stay the same.
         self.summary.setText(
             f"τc = {t:.2f} ± {e:.2f} ns (S² {s2})    η {r.eta:.2f} s⁻¹    "
             f"R(1st) {r.fit_a.rate:.2f} ± {r.fit_a.rate_err:.2f}, "
-            f"R(2nd) {r.fit_b.rate:.2f} ± {r.fit_b.rate_err:.2f} s⁻¹")
+            f"R(2nd) {r.fit_b.rate:.2f} ± {r.fit_b.rate_err:.2f} s⁻¹\n"
+            f"CSA {st.csa_ppm:g} ppm, θ {st.theta_deg:g}°, r(NH) {st.r_nh:g} Å, "
+            f"{r.field_mhz:g} MHz    ({self._stamp()})")
         self.notes.setText("\n".join(list(r.messages) + list(self._setting_notes)))
         self._fill_table()
         self.report.setPlainText(report_text(self.data, r))

@@ -149,13 +149,25 @@ def test_main_window_applies_saves_and_restores_it(qtbot, tmp_path, monkeypatch)
 def test_a_saved_copy_of_the_old_default_is_dropped(tmp_path, monkeypatch):
     """0.9.35-0.9.37 saved the style shown whenever Preferences was OK'd, so
     the old default sits in many settings files without ever being chosen."""
+    import json
+
+    store = QSettings(str(tmp_path / "p.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_module, "_settings", lambda: store)
+    # as 0.9.35-0.9.38 wrote it: no trace_style_v
+    store.setValue(settings_module._DISPLAY_KEY,
+                   json.dumps({"trace_style": dict(OLD_DEFAULT)}))
+    assert "trace_style" not in settings_module.load_display_prefs()
+    store.setValue(settings_module._DISPLAY_KEY,
+                   json.dumps({"trace_style": dict(OLD_DEFAULT, alpha=0.8)}))
+    assert settings_module.load_display_prefs()["trace_style"]["alpha"] == 0.8
+
+
+def test_the_old_look_chosen_again_is_kept(tmp_path, monkeypatch):
+    """0.9.39: a save from Preferences is a choice, even black/dotted/0.5/75 %."""
     store = QSettings(str(tmp_path / "p.ini"), QSettings.Format.IniFormat)
     monkeypatch.setattr(settings_module, "_settings", lambda: store)
     settings_module.save_display_prefs({"trace_style": dict(OLD_DEFAULT)})
-    assert "trace_style" not in settings_module.load_display_prefs()
-    settings_module.save_display_prefs(
-        {"trace_style": dict(OLD_DEFAULT, color="#000000", alpha=0.8)})
-    assert settings_module.load_display_prefs()["trace_style"]["alpha"] == 0.8
+    assert settings_module.load_display_prefs()["trace_style"] == OLD_DEFAULT
 
 
 def test_old_default_in_settings_starts_with_the_new_default(qtbot, tmp_path,
@@ -166,7 +178,10 @@ def test_old_default_in_settings_starts_with_the_new_default(qtbot, tmp_path,
     monkeypatch.setattr(settings_module, "_settings",
                         lambda: QSettings(ini, QSettings.IniFormat))
     monkeypatch.setattr("helspin.__main__.load_data_roots", lambda: [])
-    settings_module.save_display_prefs({"trace_style": dict(OLD_DEFAULT)})
+    import json
+
+    QSettings(ini, QSettings.IniFormat).setValue(
+        settings_module._DISPLAY_KEY, json.dumps({"trace_style": dict(OLD_DEFAULT)}))
     window = MainWindow()
     qtbot.addWidget(window)
     assert window._canvas.cursor_trace_style() == DEFAULT

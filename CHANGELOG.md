@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.39 - 2026-12-13 (test build -- not published until confirmed)
+
+### Fixed: TRACT -- edits that did not change the result
+
+Reported on 0.9.38: "analysis does not affect any values as original code".
+Every setting is now tested the way it is used on a Mac -- typed into its box
+without Enter, Analyse clicked, Finnish system language -- against the
+standalone tool. That found:
+
+- **A typed decimal point was dropped** with a decimal-comma system language:
+  "1.02" in r(NH) became 1,000 and was used without any sign. Number boxes
+  now take "." and "," alike.
+- **"0,85" in the S2 list was read as 0 and 85**, both rejected, so S2 fell
+  back to 1. Decimal commas now work there and in the baseline nodes
+  (separate values with ";" or spaces).
+- **Pressing TRACT… again re-read the experiment** and reset the field and
+  group delay to acqus, undoing edits made in the window. It now only brings
+  the window forward; Reload re-reads.
+- A load now analyses with exactly the group delay and field the boxes show,
+  so Analyse with nothing changed gives exactly the first result, as in the
+  standalone tool.
+- A display error could stop later recalculations; it is now shown in the
+  notes and the next Analyse still runs.
+- The result line states the model used (CSA, theta, r(NH), field) and the
+  run number and time, so every Analyse is visible.
+
+All other settings already matched the standalone tool (22 settings, alone
+and in sequence).
+
+### Fixed: 2D trace style
+
+Choosing black, dotted, 0.5, 75 % in Preferences is now kept (0.9.38 took it
+for the old default and dropped it).
+
+1860 tests (38 new).
+
 ## 0.9.38 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Fixed: TRACT window -- Analyse button back
