@@ -394,6 +394,14 @@ class MainWindow(QMainWindow):
         file_menu.addAction("&Clear Canvas", self._clear_canvas)
         file_menu.addSeparator()
         file_menu.addAction("&CEST…", self._show_cest)
+        # TRACT opens its own window like CEST, but only for a TRACT
+        # experiment: the spectrum selected on the plot (or, when that is not
+        # one, a single experiment selected in the explorer -- unprocessed
+        # TRACT data has no pdata to plot). Checked each time the menu opens:
+        # one acqus read at most, and nothing at all while browsing.
+        self._tract_action = file_menu.addAction("&TRACT…", self._show_tract)
+        file_menu.aboutToShow.connect(self._sync_tract_action)
+        self._sync_tract_action()
         file_menu.addAction("&Preferences…", self._preferences)
         file_menu.addSeparator()
         file_menu.addAction("&Quit", self.close)
@@ -468,6 +476,103 @@ class MainWindow(QMainWindow):
             # Several expnos: the first is loaded and the rest are overlaid
             # on its Z-spectrum, for comparing a series in one step.
             panel.compare(selected)
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+
+    # -- TRACT -------------------------------------------------------------
+
+    @staticmethod
+    def _pulse_program_of(path) -> str:
+        """PULPROG of the experiment holding `path` ('' when unreadable)."""
+        from .domain.metadata import strip_jcamp
+        from .domain.paths import split_procno
+        from .infrastructure.nmrglue_reader import read_acqus_fast
+
+        expno, _ = split_procno(path)
+        try:
+            acqus = read_acqus_fast(Path(expno) / "acqus")
+            return strip_jcamp(acqus.get("PULPROG")) or ""
+        except Exception:
+            return ""
+
+    def _tract_target(self):
+        """The experiment File -> TRACT… analyses, or None.
+
+        The spectrum selected on the plot when it was recorded with a TRACT
+        pulse program; otherwise a single TRACT experiment selected in the
+        explorer, so raw (never processed) TRACT data can be analysed too.
+        """
+        from .domain.tract import is_tract_program
+
+        try:
+            index = self._canvas.selected_index()
+            traces = self._canvas.traces
+            if index is not None and 0 <= index < len(traces):
+                trace = traces[index]
+                if not trace.is_difference and trace.path is not None:
+                    program = trace.pulse_program or self._pulse_program_of(trace.path)
+                    if is_tract_program(program):
+                        return Path(trace.path)
+        except Exception:
+            pass
+        single = self._single_selected_dataset()
+        if single is not None and is_tract_program(self._pulse_program_of(single)):
+            return single
+        return None
+
+    def _single_selected_dataset(self):
+        """The one dataset selected in the explorer, or None.
+
+        Not _selected_expnos(): that stats an acqus per selected row, and this
+        runs every time the File menu opens -- with hundreds of rows selected
+        on a network share that would be seconds. Counting rows is free; only
+        a single selection costs one acqus read (in _pulse_program_of).
+        """
+        from .ui.dataset_model import payload_path
+
+        try:
+            paths = []
+            for index in self._browser.selected_source_indexes():
+                node = index.internalPointer()
+                if getattr(node, "path", None) is not None:
+                    paths.append(payload_path(node))
+                    if len(set(paths)) > 1:
+                        return None
+        except Exception:
+            return None
+        return Path(paths[0]) if paths else None
+
+    def _sync_tract_action(self) -> None:
+        target = self._tract_target()
+        self._tract_action.setEnabled(target is not None)
+        tip = ("Rotational correlation time (TRACT) of the selected experiment"
+               if target is not None else
+               "Select a TRACT (tractf3gpphwg) spectrum on the plot, or one TRACT "
+               "experiment in the explorer")
+        self._tract_action.setStatusTip(tip)
+        self._tract_action.setToolTip(tip)
+
+    def _show_tract(self) -> None:
+        """Open the TRACT window (reused, like CEST) and load the selection.
+
+        Imported here, not at start-up: the TRACT code and scipy.optimize
+        cost HelSpin nothing until the window is first opened. Reading and
+        fitting run on the window's own worker thread.
+        """
+        from .ui.tract_panel import TractPanel
+
+        panel = getattr(self, "_tract_panel", None)
+        if panel is None:
+            # Parented, with the Window flag: see _show_cest for why a
+            # parentless top level would keep the process alive after Quit.
+            panel = TractPanel(self)
+            panel.setWindowFlag(Qt.Window, True)
+            self._tract_panel = panel
+        panel.set_marker_style(self._canvas.marker_style())
+        target = self._tract_target()
+        if target is not None:
+            panel.load(target)
         panel.show()
         panel.raise_()
         panel.activateWindow()
@@ -752,6 +857,11 @@ class MainWindow(QMainWindow):
                 # graph is still intact rather than during teardown.
                 panel.close()
                 self._cest_panel = None
+            tract = getattr(self, "_tract_panel", None)
+            if tract is not None:
+                tract.shutdown()
+                tract.close()
+                self._tract_panel = None
             self._browser.shutdown()
         finally:
             super().closeEvent(event)
@@ -1061,6 +1171,9 @@ class MainWindow(QMainWindow):
         cest = getattr(self, "_cest_panel", None)
         if cest is not None:
             cest.set_marker_style(self._canvas.marker_style())
+        tract = getattr(self, "_tract_panel", None)
+        if tract is not None:
+            tract.set_marker_style(self._canvas.marker_style())
         self._canvas.set_grid_spacing_y(dialog.grid_spacing_y())
         self._palette_name = dialog.palette()
         save_slot_styles(styles)   # default for next run

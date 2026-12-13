@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.9.36 - 2026-12-13 (test build -- not published until confirmed)
+
+### Added: TRACT window -- rotational correlation time, without a second program
+
+The standalone TRACT tool (tract_core.py / tract_gui.py), built into HelSpin.
+
+- **File -> TRACT…** opens it in its own window, like CEST. The item is active
+  when the spectrum selected on the plot was recorded with a TRACT pulse
+  program (tractf3gpphwg, or any name containing "tract"). Otherwise a single
+  TRACT experiment selected in the explorer is used, so raw TRACT data with no
+  pdata works too. Experiments can also be dragged onto the window or opened
+  with Open….
+- The same analysis and the same numbers as tract_core.py, checked against it
+  on synthetic experiments: spectra, rates, eta, tau_c, Monte-Carlo errors,
+  per-peak table, sliding window, and identical report and CSV text.
+- The same tabs (Overview, Spectra, Per peak, Sliding window, Report). Plots
+  have the CEST right-click menu -- Save image in every format, Copy image,
+  markers -- a crosshair, and wheel zoom on the spectra.
+- Settings apply when changed (no Analyse button). Reload reads ser and the
+  vd list again, e.g. while the experiment is still acquiring.
+
+### Fast, and HelSpin never waits for it
+
+tract_gui froze for ~1.3 s on every parameter-set change; here:
+
+- Reading and fitting run on the window's own thread; neither window freezes,
+  even on a network share.
+- The analysis is staged and cached: a parameter set, field or S^2 change
+  re-calculates tau_c only -- about 0.1 s including the redraw. A full
+  re-analysis is ~20 ms of computation (was ~270 ms).
+- The window opens at once; the first result follows about a second later,
+  while scipy's fitting code loads in the background (once per session).
+- tau_c is solved for all Monte-Carlo samples at once (was 6000 np.roots
+  calls, three quarters of the run time); automatic p0 transforms once
+  instead of 360 times.
+- Only the visible tab is drawn.
+- Nothing TRACT-related, nor scipy.optimize, is imported at start-up; the File
+  menu check reads at most one acqus.
+
+### Fixed compared with the standalone tool
+
+- S^2 = 0 or a CSA angle at the magic angle crashed (division by zero): the
+  value is ignored or reported.
+- A ser still being written (incomplete last FID) could be read with the
+  wrong record layout: the incomplete FID is now dropped, with a note.
+- DTYPA = 1 (32-bit float) data was read as integers.
+- Missing acqus values, a missing vd list, fewer than three delays, or S^2 /
+  baseline-node entries that are not numbers give a message instead of a
+  traceback.
+
+1814 tests (78 new).
+
 ## 0.9.35 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Added: Trace off, and how 2D cursor traces look

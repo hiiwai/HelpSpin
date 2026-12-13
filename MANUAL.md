@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.35
+Version 0.9.36
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -823,3 +823,53 @@ and the candidate list will follow.
 This locates dips; it does not measure exchange. Turning a centre and depth
 into kex and a populated fraction needs Bloch-McConnell fitting against
 several saturation fields, which is not attempted.
+
+## TRACT window
+
+**File → TRACT…** estimates the rotational correlation time τc from a
+**tractf3gpphwg** experiment (Lee et al. 2006): the 15N α and β spin states
+relax at different rates, η = (R_fast − R_slow)/2, and η gives τc. It is the
+standalone TRACT tool (tract_core.py / tract_gui.py) built into HelSpin, with
+the same settings and the same numbers.
+
+The menu item is active when the spectrum **selected on the plot** was
+recorded with a TRACT pulse program (any name containing "tract"). If it is
+not, a single TRACT experiment selected in the explorer is used — so raw TRACT
+data that was never processed (no pdata to plot) can be analysed too. In the
+window, **Open…** chooses an experiment, and experiments can be dragged in
+from the explorer.
+
+The window reads the raw `ser`, the `vdlist` (or `lists/vd/<VDLIST>` in
+TopSpin 5) and acqus, and works on its own thread: HelSpin stays usable while
+it reads and fits.
+
+- **Settings apply as soon as they change** (a number box applies on Enter or
+  when you leave it). A parameter set, field or S² change re-calculates τc
+  only and is immediate; processing and integration changes re-fit.
+- **Reload** reads ser and the vd list again — e.g. while the experiment is
+  still acquiring (an incomplete last FID is ignored, with a note).
+  **vd list…** uses another list.
+- **Processing**: line broadening, size, automatic or manual p0, p1, group
+  delay (from acqus GRPDLY).
+- **Integration**: *Peak windows* (the strongest peaks in the range, each
+  integrated over ± half window with a local baseline) or *Region* (the whole
+  range, with optional baseline nodes). S/N is reported for peak windows.
+- **τc model**: field (BF1 by default), the 15N CSA parameter set (Yao 2010
+  all residues / β-strand / α-helix, or the TRACT paper values; editing a
+  value makes it Custom), a list of S² values — the first is used for the
+  plots, the per-peak table and the sliding window — and the number of
+  Monte-Carlo samples for the τc error.
+
+Tabs: **Overview** (decays of the 1st and 2nd FID of each pair with the fits,
+and a stack of spectra with the integration windows), **Spectra** (shortest
+and longest delay), **Per peak** (R, η and τc for each peak window),
+**Sliding window** (τc along the amide region) and **Report** (the text
+summary, also the header of the CSV). Notes below the result say when
+something needs checking — e.g. the 2nd FID decaying faster than the 1st.
+
+Each plot has the same right-click menu as the CEST plots: **Save image…**
+(PNG, JPEG, TIFF, SVG, PDF, EPS, PS, PowerPoint), **Copy image** and markers.
+The spectra plots zoom with the wheel (Shift: vertical) and pan with a drag.
+**Save image…** in the window saves the decay plot, the shortest-delay
+spectrum or the sliding-window plot, depending on the tab. **Export CSV…**
+writes the decays and the per-peak table.

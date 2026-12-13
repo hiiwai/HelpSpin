@@ -16,7 +16,14 @@ import helspin.core.settings as settings_module
 from helspin.ui.preferences_dialog import PreferencesDialog
 from helspin.ui.spectrum_canvas import SpectrumCanvas
 
-from .test_cursor_traces import PEAK_F1, PEAK_F2, Move, canvas_with, cursor_lines, peak_map
+from .test_cursor_traces import (
+    PEAK_F1,
+    PEAK_F2,
+    Move,
+    canvas_with,
+    cursor_lines,
+    peak_map,
+)
 
 pytestmark = pytest.mark.usefixtures("qapp")
 

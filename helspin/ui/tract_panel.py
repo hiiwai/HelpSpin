@@ -1,0 +1,971 @@
+"""TRACT window: rotational correlation time from a tractf3gpphwg experiment.
+
+The standalone tract_gui.py, brought into HelSpin as a window of its own (like
+CEST), so one program does both. Why it is no longer slow:
+
+* Reading the ser and every analysis run on a worker thread. The window -- and
+  the main HelSpin window behind it -- never freezes, even on a network share.
+* The analysis is staged and cached (services/tract_analysis.py). Changing the
+  CSA preset, the field or S^2 re-runs only the tau_c step (~1 ms); the
+  standalone GUI re-processed, re-fitted and re-drew everything.
+* Only the plots on the visible tab are drawn; the others are drawn when their
+  tab is opened, and only if something they show has changed.
+* This module, scipy.optimize and the TRACT code are imported when the window
+  is first opened, so HelSpin's start-up costs exactly what it did.
+
+Settings apply as soon as they are edited (spin boxes apply on Enter or when
+focus leaves them, not on every keystroke); there is no Analyse button.
+Plots have the same right-click menu as the CEST panel: Save image, Copy image
+and markers.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..domain.paths import dataset_name
+from ..domain.tract import DEFAULT_PRESET, PRESETS, TractError
+from ..infrastructure.tract_reader import expno_of, load_tract
+from ..services.tract_analysis import (
+    Settings,
+    TractAnalysis,
+    csv_text,
+    report_text,
+)
+from .cest_panel import IMAGE_DPI, IMAGE_FILTERS, IMAGE_SUFFIXES, _Plot
+from .dataset_model import MIME_DATASET
+from .figure_export import copy_figure_to_clipboard, save_figure
+
+RED, BLUE = "C3", "C0"           # 1st / 2nd FID of each pair, as in tract_gui
+DEBOUNCE_MS = 120
+PLOT_DPI = 100
+
+# Jobs are owned by Python, not by Qt (setAutoDelete(False)), and the pool keeps
+# no Python reference to a running QRunnable. The panel holds each job until its
+# result arrives; this module-level set keeps it alive even if the panel goes
+# away first, so a job can never be collected mid-run (a segfault with no
+# traceback -- see dataset_model.py).
+_LIVE_JOBS: set = set()
+
+
+def _floats(text: str) -> tuple[list[float], list[str]]:
+    """Numbers from 'a, b; c d'; (values, unreadable tokens)."""
+    values, bad = [], []
+    for token in re.split(r"[,;\s]+", text.strip()):
+        if not token:
+            continue
+        try:
+            values.append(float(token))
+        except ValueError:
+            bad.append(token)
+    return values, bad
+
+
+def _dspin(lo, hi, val, step=0.1, dec=2, suffix=""):
+    w = QDoubleSpinBox()
+    w.setRange(lo, hi)
+    w.setDecimals(dec)
+    w.setSingleStep(step)
+    w.setValue(val)
+    w.setKeyboardTracking(False)        # apply on Enter / focus out, not per key
+    if suffix:
+        w.setSuffix(suffix)
+    return w
+
+
+class _TractPlot(_Plot):
+    """The CEST panel's plot (crosshair, markers, wheel zoom, right-click),
+    with a fixed base DPI as in the standalone tract_gui: Qt already scales
+    for HiDPI screens, so a high rc ``figure.dpi`` would only make the text
+    huge. Saved images still use the export DPI."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.figure._original_dpi = PLOT_DPI
+        self.figure.set_dpi(PLOT_DPI * self.device_pixel_ratio)
+
+
+class _JobSignals(QObject):
+    finished = Signal(object, object, object)    # job, analysis, result
+    failed = Signal(object, str)                 # job, message
+
+
+class _Job(QRunnable):
+    """Read (if needed) and analyse off the GUI thread. No Qt state touched."""
+
+    def __init__(self, path: Path, vd_file, analysis, settings: Settings):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.path = path
+        self.vd_file = vd_file
+        self.analysis = analysis          # None: read the dataset first
+        self.settings = settings
+        self.signals = _JobSignals()
+
+    def run(self) -> None:
+        try:
+            analysis = self.analysis
+            if analysis is None:
+                analysis = TractAnalysis(load_tract(self.path, self.vd_file))
+            result = analysis.run(self.settings)
+            self.signals.finished.emit(self, analysis, result)
+        except TractError as exc:
+            self.signals.failed.emit(self, str(exc))
+        except Exception as exc:                          # noqa: BLE001
+            self.signals.failed.emit(self, f"{type(exc).__name__}: {exc}")
+
+
+class TractPanel(QWidget):
+    """One TRACT experiment: settings on the left, results in tabs."""
+
+    analysisFinished = Signal()          # a result (or an error) was shown
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("TRACT")
+        self.resize(1360, 820)
+        self.setAcceptDrops(True)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._path: Path | None = None
+        self._vd_override: Path | None = None
+        self._analysis: TractAnalysis | None = None
+        self.result = None
+        self._job: _Job | None = None
+        self._want: str | None = None        # None, "analyse" or "load"
+        self._closing = False
+        self._stale: set = set()
+        self._last_dir: Path | None = None
+        self.error: str = ""
+        self._setting_notes: list[str] = []
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(DEBOUNCE_MS)
+        self._debounce.timeout.connect(lambda: self._request("analyse"))
+        self._build_ui()
+        self._update_mode()
+
+    # ================================================================== UI
+    def _build_ui(self) -> None:
+        left = QWidget()
+        lv = QVBoxLayout(left)
+
+        buttons = QHBoxLayout()
+        b_open = QPushButton("Open…")
+        b_open.setToolTip("Open a TRACT experiment (expno) folder")
+        b_open.clicked.connect(self._choose)
+        b_reload = QPushButton("Reload")
+        b_reload.setToolTip("Read ser and vd list again -- e.g. while the\n"
+                            "experiment is still acquiring")
+        b_reload.clicked.connect(self.reload)
+        b_vd = QPushButton("vd list…")
+        b_vd.setToolTip("Use another vd list than the one found in the experiment")
+        b_vd.clicked.connect(self._choose_vd)
+        for b in (b_open, b_reload, b_vd):
+            buttons.addWidget(b)
+        lv.addLayout(buttons)
+
+        g_data = QGroupBox("Data")
+        fd = QFormLayout(g_data)
+        self.lbl_folder = QLabel("–")
+        self.lbl_info = QLabel("–")
+        self.lbl_vd = QLabel("–")
+        for w in (self.lbl_folder, self.lbl_info, self.lbl_vd):
+            w.setWordWrap(True)
+            w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fd.addRow("Folder", self.lbl_folder)
+        fd.addRow("Info", self.lbl_info)
+        fd.addRow("vd list", self.lbl_vd)
+        lv.addWidget(g_data)
+
+        g_proc = QGroupBox("Processing")
+        fp = QFormLayout(g_proc)
+        self.sp_lb = _dspin(0, 100, 8.0, 1.0, 1, " Hz")
+        self.cb_si = QComboBox()
+        self.cb_si.addItems(["2048", "4096", "8192", "16384"])
+        self.cb_si.setCurrentText("4096")
+        self.chk_auto = QCheckBox("automatic p0")
+        self.chk_auto.setChecked(True)
+        self.sp_p0 = _dspin(-360, 360, 0.0, 1.0, 1, "°")
+        self.sp_p0.setEnabled(False)
+        self.sp_p1 = _dspin(-3600, 3600, 0.0, 5.0, 1, "°")
+        self.sp_grp = _dspin(0, 1000, 0.0, 1.0, 3, " pts")
+        fp.addRow("Line broadening", self.sp_lb)
+        fp.addRow("Size (SI)", self.cb_si)
+        fp.addRow("", self.chk_auto)
+        fp.addRow("Phase p0", self.sp_p0)
+        fp.addRow("Phase p1", self.sp_p1)
+        fp.addRow("Group delay", self.sp_grp)
+        lv.addWidget(g_proc)
+
+        g_int = QGroupBox("Integration")
+        fi = QFormLayout(g_int)
+        self.cb_mode = QComboBox()
+        self.cb_mode.addItems(["Peak windows", "Region"])
+        rng = QWidget()
+        rl = QHBoxLayout(rng)
+        rl.setContentsMargins(0, 0, 0, 0)
+        self.sp_lo = _dspin(-5, 20, 7.8, 0.1, 2)
+        self.sp_hi = _dspin(-5, 20, 10.5, 0.1, 2)
+        rl.addWidget(self.sp_lo)
+        rl.addWidget(QLabel("–"))
+        rl.addWidget(self.sp_hi)
+        rl.addWidget(QLabel("ppm"))
+        self.sp_npk = QSpinBox()
+        self.sp_npk.setRange(1, 200)
+        self.sp_npk.setValue(10)
+        self.sp_npk.setKeyboardTracking(False)
+        self.sp_hw = _dspin(0.005, 0.5, 0.03, 0.005, 3, " ppm")
+        self.sp_snr = _dspin(1, 100, 6.0, 1.0, 1)
+        nz = QWidget()
+        nl = QHBoxLayout(nz)
+        nl.setContentsMargins(0, 0, 0, 0)
+        self.sp_nlo = _dspin(-5, 30, 10.8, 0.1, 2)
+        self.sp_nhi = _dspin(-5, 30, 12.0, 0.1, 2)
+        nl.addWidget(self.sp_nlo)
+        nl.addWidget(QLabel("–"))
+        nl.addWidget(self.sp_nhi)
+        nl.addWidget(QLabel("ppm"))
+        self.ed_nodes = QLineEdit("11.6, 11.0, 10.7, 6.2, 5.9")
+        self.ed_nodes.setToolTip("Baseline node positions (ppm) for Region mode; "
+                                 "empty = none")
+        fi.addRow("Mode", self.cb_mode)
+        fi.addRow("Range", rng)
+        fi.addRow("Peaks (max)", self.sp_npk)
+        fi.addRow("Half window", self.sp_hw)
+        fi.addRow("Min S/N", self.sp_snr)
+        fi.addRow("Noise region", nz)
+        fi.addRow("Baseline nodes", self.ed_nodes)
+        self.peak_rows = [self.sp_npk, self.sp_hw, self.sp_snr]
+        lv.addWidget(g_int)
+
+        g_mod = QGroupBox("τc model")
+        fm = QFormLayout(g_mod)
+        self.sp_field = _dspin(100, 1500, 600.13, 1.0, 3, " MHz")
+        self.cb_preset = QComboBox()
+        self.preset_keys = list(PRESETS) + ["custom"]
+        for k in PRESETS:
+            self.cb_preset.addItem(PRESETS[k][0])
+        self.cb_preset.addItem("Custom")
+        self.cb_preset.setToolTip("15N CSA magnitude, CSA–NH angle and r(NH) "
+                                  "as a matched set")
+        _, csa0, th0, r0 = PRESETS[DEFAULT_PRESET]
+        self.sp_csa = _dspin(50, 300, csa0, 1.0, 1, " ppm")
+        self.sp_theta = _dspin(0, 90, th0, 0.1, 1, "°")
+        self.sp_rnh = _dspin(0.9, 1.2, r0, 0.01, 3, " Å")
+        self.cb_preset.setCurrentIndex(self.preset_keys.index(DEFAULT_PRESET))
+        self.ed_s2 = QLineEdit("1.0, 0.9, 0.85")
+        self.ed_s2.setToolTip("Order parameters, comma separated; the first is used\n"
+                              "for the plots, the per-peak table and the sliding window")
+        self.sp_mc = QSpinBox()
+        self.sp_mc.setRange(100, 100000)
+        self.sp_mc.setSingleStep(500)
+        self.sp_mc.setValue(2000)
+        self.sp_mc.setKeyboardTracking(False)
+        sw = QWidget()
+        sl = QHBoxLayout(sw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        self.sp_sw = _dspin(0.05, 3, 0.3, 0.05, 2)
+        self.sp_ss = _dspin(0.01, 1, 0.1, 0.05, 2)
+        sl.addWidget(QLabel("width"))
+        sl.addWidget(self.sp_sw)
+        sl.addWidget(QLabel("step"))
+        sl.addWidget(self.sp_ss)
+        fm.addRow("Field (¹H)", self.sp_field)
+        fm.addRow("Parameter set", self.cb_preset)
+        fm.addRow("¹⁵N CSA", self.sp_csa)
+        fm.addRow("θ (CSA–NH)", self.sp_theta)
+        fm.addRow("r(NH)", self.sp_rnh)
+        fm.addRow("S² values", self.ed_s2)
+        fm.addRow("Monte Carlo", self.sp_mc)
+        fm.addRow("Sliding (ppm)", sw)
+        lv.addWidget(g_mod)
+
+        out = QHBoxLayout()
+        self.btn_save = QPushButton("Save image…")
+        self.btn_save.setToolTip(
+            "Save the decay plot (Overview), the shortest-delay spectrum (Spectra)\n"
+            "or the sliding window plot: PNG, JPEG, TIFF, SVG, PDF, EPS, PS or\n"
+            f"PowerPoint, raster at {IMAGE_DPI} dpi. Every plot's right-click menu\n"
+            "saves that plot.")
+        self.btn_save.setShortcut(QKeySequence.StandardKey.Save)
+        self.btn_save.clicked.connect(lambda: self._save_image())
+        self.btn_csv = QPushButton("Export CSV…")
+        self.btn_csv.clicked.connect(self._export_csv)
+        out.addWidget(self.btn_save)
+        out.addWidget(self.btn_csv)
+        lv.addLayout(out)
+        lv.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidget(left)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(360)
+
+        # --- results ---------------------------------------------------------
+        self.decay_plot = _TractPlot()
+        self.decay_plot.x_format = "{:.1f}"
+        self.stack_plot = _TractPlot(wheel_zoom=True)
+        self.short_plot = _TractPlot(wheel_zoom=True)
+        self.long_plot = _TractPlot(wheel_zoom=True)
+        self.sliding_plot = _TractPlot()
+        self.sliding_plot.x_format = "{:.2f}"
+        self.sliding_plot.y_format = "{:.2f}"
+        for p in (self.stack_plot, self.short_plot, self.long_plot):
+            p.y_format = "{:.3g}"
+        self._plots = (self.decay_plot, self.stack_plot, self.short_plot,
+                       self.long_plot, self.sliding_plot)
+        for plot in self._plots:
+            plot.customContextMenuRequested.connect(
+                lambda pos, plot=plot: self._on_plot_menu(plot, pos))
+
+        overview = QSplitter(Qt.Horizontal)
+        overview.addWidget(self.decay_plot)
+        overview.addWidget(self.stack_plot)
+        spectra = QSplitter(Qt.Vertical)
+        spectra.addWidget(self.short_plot)
+        spectra.addWidget(self.long_plot)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["¹H ppm", "R 1st (s⁻¹)",
+                                              "R 2nd (s⁻¹)", "η (s⁻¹)",
+                                              "τc (ns)", "S²"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        mono = QFont("Menlo")
+        mono.setStyleHint(QFont.Monospace)
+        mono.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
+        self.report.setFont(mono)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(overview, "Overview")
+        self.tabs.addTab(spectra, "Spectra")
+        self.tabs.addTab(self.table, "Per peak")
+        self.tabs.addTab(self.sliding_plot, "Sliding window")
+        self.tabs.addTab(self.report, "Report")
+        self._tab_plots = {0: (self.decay_plot, self.stack_plot),
+                           1: (self.short_plot, self.long_plot),
+                           3: (self.sliding_plot,)}
+        self.tabs.currentChanged.connect(self._draw_stale)
+
+        self.summary = QLabel("Open a TRACT experiment (File → TRACT… in HelSpin, "
+                              "Open… here, or drag one in from the explorer).")
+        self.summary.setWordWrap(True)
+        bold = self.summary.font()
+        bold.setBold(True)
+        self.summary.setFont(bold)
+        self.notes = QLabel("")
+        self.notes.setWordWrap(True)
+        self.notes.setStyleSheet("color: #a03020;")
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.addWidget(self.summary)
+        rv.addWidget(self.notes)
+        rv.addWidget(self.tabs, 1)
+
+        split = QSplitter()
+        split.addWidget(scroll)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        split.setSizes([380, 980])
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addWidget(split)
+
+        # --- wiring -----------------------------------------------------------
+        for w in (self.sp_lb, self.sp_p0, self.sp_p1, self.sp_grp, self.sp_lo, self.sp_hi,
+                  self.sp_npk, self.sp_hw, self.sp_snr, self.sp_nlo, self.sp_nhi,
+                  self.sp_field, self.sp_mc, self.sp_sw, self.sp_ss):
+            w.valueChanged.connect(self._changed)
+        for w in (self.sp_csa, self.sp_theta, self.sp_rnh):
+            w.valueChanged.connect(self._preset_edited)
+        self.cb_si.currentIndexChanged.connect(self._changed_now)
+        self.cb_mode.currentIndexChanged.connect(self._update_mode)
+        self.cb_mode.currentIndexChanged.connect(self._changed_now)
+        self.cb_preset.currentIndexChanged.connect(self._apply_preset)
+        self.chk_auto.toggled.connect(self._auto_toggled)
+        self.ed_nodes.editingFinished.connect(self._changed)
+        self.ed_s2.editingFinished.connect(self._changed)
+
+    # ------------------------------------------------------------ settings
+    def _apply_preset(self, index: int) -> None:
+        key = self.preset_keys[index]
+        if key in PRESETS:
+            _, csa, th, r = PRESETS[key]
+            for w, v in ((self.sp_csa, csa), (self.sp_theta, th), (self.sp_rnh, r)):
+                w.blockSignals(True)
+                w.setValue(v)
+                w.blockSignals(False)
+        self._changed_now()
+
+    def _preset_edited(self, *_):
+        self.cb_preset.blockSignals(True)
+        self.cb_preset.setCurrentIndex(len(self.preset_keys) - 1)      # Custom
+        self.cb_preset.blockSignals(False)
+        self._changed()
+
+    def _auto_toggled(self, on: bool) -> None:
+        self.sp_p0.setEnabled(not on)
+        self._changed_now()
+
+    def _update_mode(self, *_):
+        peaks = self.cb_mode.currentIndex() == 0
+        for w in self.peak_rows:
+            w.setEnabled(peaks)
+        self.ed_nodes.setEnabled(not peaks)
+
+    def settings(self, for_load: bool = False) -> tuple[Settings, list[str]]:
+        """Current settings, and notes about entries that could not be read.
+
+        For a fresh load the group delay and the field come from the dataset
+        (acqus GRPDLY and BF1), as in the standalone tool.
+        """
+        notes = []
+        s2, bad = _floats(self.ed_s2.text())
+        if bad:
+            notes.append(f"S² entries not understood: {', '.join(bad)}")
+        nodes, bad = _floats(self.ed_nodes.text())
+        if bad:
+            notes.append(f"baseline nodes not understood: {', '.join(bad)}")
+        st = Settings(
+            lb=self.sp_lb.value(), size=int(self.cb_si.currentText()),
+            p0=None if self.chk_auto.isChecked() else self.sp_p0.value(),
+            p1=self.sp_p1.value(),
+            grpdly=None if for_load else self.sp_grp.value(),
+            mode="peaks" if self.cb_mode.currentIndex() == 0 else "region",
+            lo=self.sp_lo.value(), hi=self.sp_hi.value(), n_peaks=self.sp_npk.value(),
+            half_width=self.sp_hw.value(), min_snr=self.sp_snr.value(),
+            noise_region=(self.sp_nlo.value(), self.sp_nhi.value()),
+            baseline_ppm=tuple(nodes),
+            field_mhz=None if for_load else self.sp_field.value(),
+            preset=self.preset_keys[self.cb_preset.currentIndex()],
+            csa_ppm=self.sp_csa.value(), theta_deg=self.sp_theta.value(),
+            r_nh=self.sp_rnh.value(), s2_values=tuple(s2) or (1.0,),
+            mc_samples=self.sp_mc.value(),
+            sliding_width=self.sp_sw.value(), sliding_step=self.sp_ss.value())
+        return st, notes
+
+    def _changed(self, *_):
+        """Number boxes: wait a moment, so arrow clicks in a row run once."""
+        if self._path is not None:
+            self._debounce.start()
+
+    def _changed_now(self, *_):
+        """A choice (preset, mode, size, automatic p0): run at once."""
+        if self._path is not None:
+            self._request("analyse")
+
+    # ------------------------------------------------------------- loading
+    @property
+    def data(self):
+        return self._analysis.data if self._analysis is not None else None
+
+    @property
+    def busy(self) -> bool:
+        """A job is running, queued, or an edit is waiting out the debounce."""
+        return (self._job is not None or self._want is not None
+                or self._debounce.isActive())
+
+    def load(self, path) -> None:
+        """Open an expno (or a procno path inside one) and analyse it."""
+        path = expno_of(path)
+        if self._path is None or Path(path) != self._path:
+            self._vd_override = None          # a new experiment uses its own list
+        self._path = Path(path)
+        self._last_dir = self._path.parent
+        self._request("load")
+
+    def reload(self) -> None:
+        if self._path is not None:
+            self._request("load")
+
+    def _request(self, kind: str) -> None:
+        """Run now, or after the job in flight. Requests coalesce: only the
+        latest settings are ever analysed, so typing never queues a backlog."""
+        if self._closing or self._path is None:
+            return
+        self._debounce.stop()
+        if kind == "load" or self._want == "load":
+            self._want = "load"
+        else:
+            self._want = "analyse"
+        if self._job is None:
+            self._start_next()
+
+    def _start_next(self) -> None:
+        kind, self._want = self._want, None
+        if kind is None or self._path is None:
+            return
+        for_load = kind == "load" or self._analysis is None
+        st, notes = self.settings(for_load=for_load)
+        self._setting_notes = notes
+        job = _Job(self._path, self._vd_override,
+                   None if for_load else self._analysis, st)
+        job.signals.finished.connect(self._on_finished)
+        job.signals.failed.connect(self._on_failed)
+        self._job = job
+        _LIVE_JOBS.add(job)
+        self.summary.setText(("Reading and analysing " if for_load else "Analysing ")
+                             + dataset_name(self._path) + "…")
+        self._pool.start(job)
+
+    def _finish_job(self, job) -> bool:
+        """Common bookkeeping; False when the result is no longer wanted."""
+        _LIVE_JOBS.discard(job)
+        if job is not self._job:
+            return False
+        self._job = None
+        if self._closing:
+            return False
+        if job.path != self._path:          # another experiment was opened meanwhile
+            self._start_next()
+            return False
+        return True
+
+    def _on_finished(self, job, analysis, result) -> None:
+        if not self._finish_job(job):
+            return
+        new_data = job.analysis is None
+        previous = self.result
+        self._analysis = analysis
+        self.result = result
+        self.error = ""
+        if new_data:
+            self._show_dataset(analysis.data)
+        if self.chk_auto.isChecked():
+            self._set_quietly(self.sp_p0, result.p0)
+        physics_only = (not new_data and previous is not None
+                        and previous.settings.integration_key(analysis.data)
+                        == result.settings.integration_key(analysis.data))
+        self._show_result(physics_only)
+        if self._want is not None:
+            self._start_next()
+        self.analysisFinished.emit()
+
+    def _on_failed(self, job, message: str) -> None:
+        if not self._finish_job(job):
+            return
+        self.error = message
+        if job.analysis is None:
+            # The experiment could not be read: nothing on screen belongs to it.
+            self._analysis = None
+            self.result = None
+            self._clear_views()
+            self.lbl_folder.setText(str(job.path))
+            self.lbl_info.setText("–")
+            self.lbl_vd.setText("–")
+            self.summary.setText(f"Cannot load {dataset_name(job.path)}")
+        else:
+            self.summary.setText("Analysis failed – the plots show the previous result.")
+        self.notes.setText(message)
+        if self._want is not None:
+            self._start_next()
+        self.analysisFinished.emit()
+
+    @staticmethod
+    def _set_quietly(widget, value) -> None:
+        widget.blockSignals(True)
+        widget.setValue(value)
+        widget.blockSignals(False)
+
+    def _show_dataset(self, d) -> None:
+        self.lbl_folder.setText(str(d.folder))
+        self.lbl_info.setText(f"{d.pulprog}, TE {d.temperature:.1f} K, "
+                              f"BF1 {d.bf1:.2f} MHz, {d.fids.shape[0]} FIDs = "
+                              f"{d.n_pairs} pairs")
+        self.lbl_vd.setText(f"{d.vd_file}\n{d.n_pairs} delays, "
+                            f"{d.delays.min()*1e3:g}–{d.delays.max()*1e3:g} ms")
+        self._set_quietly(self.sp_grp, d.grpdly)
+        self._set_quietly(self.sp_field, d.bf1)
+        self.setWindowTitle(f"TRACT – {dataset_name(d.folder)}")
+
+    # ------------------------------------------------------------- drawing
+    def _visible_plots(self) -> tuple:
+        if not self.isVisible():
+            return ()
+        return self._tab_plots.get(self.tabs.currentIndex(), ())
+
+    def _show_result(self, physics_only: bool = False) -> None:
+        r = self.result
+        s2 = r.main_s2
+        t, e, _ = r.tau_c[s2]
+        self.summary.setText(
+            f"τc = {t:.2f} ± {e:.2f} ns (S² {s2})    η {r.eta:.2f} s⁻¹    "
+            f"R(1st) {r.fit_a.rate:.2f} ± {r.fit_a.rate_err:.2f}, "
+            f"R(2nd) {r.fit_b.rate:.2f} ± {r.fit_b.rate_err:.2f} s⁻¹")
+        self.notes.setText("\n".join(list(r.messages) + list(self._setting_notes)))
+        self._fill_table()
+        self.report.setPlainText(report_text(self.data, r))
+        changed = {self.decay_plot, self.sliding_plot}
+        if not physics_only:
+            changed |= {self.stack_plot, self.short_plot, self.long_plot}
+        self._stale |= changed
+        self._draw_stale()
+
+    def _draw_stale(self, *_):
+        if self.result is None:
+            return
+        for plot in self._visible_plots():
+            if plot in self._stale:
+                self._stale.discard(plot)
+                self._draw(plot)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._draw_stale()
+
+    def _draw(self, plot) -> None:
+        {self.decay_plot: self._draw_decays, self.stack_plot: self._draw_stack,
+         self.short_plot: lambda: self._draw_extreme(self.short_plot, 0),
+         self.long_plot: lambda: self._draw_extreme(self.long_plot, -1),
+         self.sliding_plot: self._draw_sliding}[plot]()
+
+    def _clear_views(self) -> None:
+        for plot in self._plots:
+            plot.clear()
+            plot.draw_idle()
+        self._stale.clear()
+        self.table.setRowCount(0)
+        self.report.clear()
+
+    def _draw_decays(self) -> None:
+        r, plot = self.result, self.decay_plot
+        plot.clear()
+        ax = plot.axes
+        d = r.delays
+        tt = np.linspace(0, d.max(), 200)
+        ax.plot(d * 1e3, r.fit_a.norm, "o", color=RED,
+                label=f"1st of pair: R = {r.fit_a.rate:.1f} ± "
+                      f"{r.fit_a.rate_err:.1f} s$^{{-1}}$")
+        ax.plot(d * 1e3, r.fit_b.norm, "s", color=BLUE,
+                label=f"2nd of pair: R = {r.fit_b.rate:.1f} ± "
+                      f"{r.fit_b.rate_err:.1f} s$^{{-1}}$")
+        ax.plot(tt * 1e3, r.fit_a.amp * np.exp(-r.fit_a.rate * tt), "-", color=RED)
+        ax.plot(tt * 1e3, r.fit_b.amp * np.exp(-r.fit_b.rate * tt), "-", color=BLUE)
+        ax.axhline(0, color="k", lw=0.5)
+        ax.set_xlabel("relaxation delay (ms)")
+        ax.set_ylabel("I / I(first delay)")
+        s2 = r.main_s2
+        tc, err, _ = r.tau_c[s2]
+        name = dataset_name(self.data.folder)
+        ax.set_title(f"{name}\nτc = {tc:.2f} ± {err:.2f} ns "
+                     f"(S² {s2}, CSA {r.settings.csa_ppm:g} ppm)", fontsize=10)
+        ax.legend(fontsize=9, loc="upper right")
+        plot.draw_markers()
+
+    def _ppm_view(self, extra_low=2.0, extra_high=0.5):
+        st, ppm = self.result.settings, self.result.ppm
+        low, high = min(st.lo, st.hi) - extra_low, max(st.lo, st.hi) + extra_high
+        return (ppm > low) & (ppm < high)
+
+    def _shade(self, ax) -> None:
+        r, st, ppm = self.result, self.result.settings, self.result.ppm
+        if st.mode == "peaks":
+            for p in r.peaks:
+                ax.axvspan(ppm[p] - st.half_width, ppm[p] + st.half_width,
+                           color="0.85", zorder=0)
+        else:
+            ax.axvspan(min(st.lo, st.hi), max(st.lo, st.hi), color="0.93", zorder=0)
+            for x in st.baseline_ppm:
+                ax.axvline(x, color="g", lw=0.6, ls=":")
+
+    def _draw_stack(self) -> None:
+        r, plot = self.result, self.stack_plot
+        plot.clear()
+        ax = plot.axes
+        ppm, m = r.ppm, self._ppm_view()
+        if not m.any():
+            m = np.ones_like(ppm, bool)
+        top = max(r.spec_a[0][m].max(), r.spec_b[0][m].max())
+        top = top if top > 0 else 1.0
+        n = len(r.delays)
+        rows = sorted(set(np.linspace(0, n - 1, min(5, n)).round().astype(int)))
+        for k, i in enumerate(rows):
+            off = k * 0.8 * top
+            ax.plot(ppm[m], r.spec_a[i][m] + off, color=RED, lw=0.6)
+            ax.plot(ppm[m], r.spec_b[i][m] + off, color=BLUE, lw=0.6)
+            ax.text(ppm[m].max() - 0.05, off + 0.15 * top, f"{r.delays[i]*1e3:g} ms",
+                    fontsize=8)
+        self._shade(ax)
+        ax.set_xlim(ppm[m].max(), ppm[m].min())
+        ax.set_ylim(-0.4 * top, (len(rows) - 1) * 0.8 * top + 1.4 * top)
+        ax.set_yticks([])
+        ax.set_xlabel("¹H (ppm)")
+        ax.set_title("1st (red) / 2nd (blue) of pair", fontsize=10)
+        plot.draw_markers()
+
+    def _draw_extreme(self, plot, i: int) -> None:
+        r = self.result
+        plot.clear()
+        ax = plot.axes
+        ppm = r.ppm
+        view = self._ppm_view(2.5, 1.0)
+        amide = self._ppm_view(0.0, 0.0)
+        if not view.any():
+            view = np.ones_like(ppm, bool)
+        if not amide.any():
+            amide = view
+        top = max(r.spec_a[0][amide].max(), r.spec_b[0][amide].max())
+        top = top if top > 0 else 1.0
+        ax.plot(ppm[view], r.spec_a[i][view], color=RED, lw=0.7, label="1st of pair")
+        ax.plot(ppm[view], r.spec_b[i][view], color=BLUE, lw=0.7, label="2nd of pair")
+        ax.axhline(0, color="k", lw=0.4)
+        ax.set_ylim(-0.3 * top, 1.15 * top)
+        self._shade(ax)
+        lab = "shortest" if i == 0 else "longest"
+        ax.set_title(f"{lab} delay: {r.delays[i]*1e3:g} ms", fontsize=10)
+        ax.legend(fontsize=8, loc="upper right")
+        ax.set_xlim(ppm[view].max(), ppm[view].min())
+        ax.set_xlabel("¹H (ppm)")
+        plot.draw_markers()
+
+    def _draw_sliding(self) -> None:
+        r, plot = self.result, self.sliding_plot
+        plot.clear()
+        ax = plot.axes
+        c, t = np.array(r.sliding["centre"]), np.array(r.sliding["tau_c_ns"])
+        st = r.settings
+        if c.size:
+            ax.plot(c, t, "o-", ms=4)
+            ax.set_xlim(c.max() + st.sliding_width / 2, c.min() - st.sliding_width / 2)
+        s2 = r.main_s2
+        ax.axhline(r.tau_c[s2][0], color=RED, lw=0.8, ls="--", label="global fit")
+        ax.set_xlabel("window centre, ¹H (ppm)")
+        ax.set_ylabel(f"τc (ns), S² {s2}")
+        ax.set_title(f"Sliding window {st.sliding_width} ppm, region integration "
+                     "(no baseline nodes)", fontsize=10)
+        ax.legend(fontsize=8, loc="upper right")
+        plot.draw_markers()
+
+    def _fill_table(self) -> None:
+        rows = self.result.per_peak
+        s2 = self.result.main_s2
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            vals = [f"{row['ppm']:.3f}",
+                    f"{row['R_first']:.1f} ± {row['R_first_err']:.1f}",
+                    f"{row['R_second']:.1f} ± {row['R_second_err']:.1f}",
+                    f"{row['eta']:.2f}", f"{row['tau_c_ns']:.2f}", f"{s2}"]
+            for j, v in enumerate(vals):
+                item = QTableWidgetItem(v)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.table.setItem(i, j, item)
+
+    # ----------------------------------------------------- images and menus
+    def _current_plot(self):
+        return {1: self.short_plot, 3: self.sliding_plot}.get(self.tabs.currentIndex(),
+                                                              self.decay_plot)
+
+    def default_image_name(self, plot=None) -> str:
+        plot = plot if plot is not None else self._current_plot()
+        kind = {self.decay_plot: "decays", self.stack_plot: "spectra_stack",
+                self.short_plot: "shortest", self.long_plot: "longest",
+                self.sliding_plot: "sliding"}.get(plot, "plot")
+        if self._path is not None:
+            stem = f"{self._path.parent.name}_{self._path.name}_tract_{kind}"
+        else:
+            stem = f"tract_{kind}"
+        stem = re.sub(r'[<>:"/\\|?*\s]+', "_", stem).strip("._") or "tract"
+        return stem + ".png"
+
+    def save_image(self, path, dpi: int = IMAGE_DPI, plot=None) -> Path:
+        """Write a plot (default: the current tab's) to `path`; return it."""
+        plot = plot if plot is not None else self._current_plot()
+        self._ensure_drawn(plot)
+        if not plot.has_content():
+            raise TractError("nothing is plotted yet")
+        path = Path(path)
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            path = path.with_name(path.name + ".png")
+        try:
+            plot.clear_crosshair(redraw=False)
+            save_figure(plot.figure, path, dpi=dpi)
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            raise TractError(f"could not write {path}: {exc}") from exc
+        return path
+
+    def copy_image(self, plot=None, dpi: int = IMAGE_DPI, clipboard=None) -> None:
+        plot = plot if plot is not None else self._current_plot()
+        self._ensure_drawn(plot)
+        if not plot.has_content():
+            raise TractError("nothing is plotted yet")
+        try:
+            plot.clear_crosshair(redraw=False)
+            copy_figure_to_clipboard(plot.figure, dpi=dpi, clipboard=clipboard)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise TractError(f"could not copy the image: {exc}") from exc
+
+    def _ensure_drawn(self, plot) -> None:
+        """A plot on a tab never opened is still stale: draw it before export."""
+        if plot in self._stale and self.result is not None:
+            self._stale.discard(plot)
+            self._draw(plot)
+
+    def _copy_image(self, plot=None) -> None:
+        try:
+            self.copy_image(plot)
+        except TractError as exc:
+            QMessageBox.warning(self, "TRACT", str(exc))
+
+    def _save_image(self, plot=None) -> None:                    # pragma: no cover
+        plot = plot if plot is not None else self._current_plot()
+        if self.result is None:
+            QMessageBox.information(self, "TRACT", "Nothing is plotted yet.")
+            return
+        start = self._last_dir or Path.home()
+        name, chosen = QFileDialog.getSaveFileName(
+            self, "Save plot image", str(start / self.default_image_name(plot)),
+            ";;".join(label for label, _ in IMAGE_FILTERS))
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            path = path.with_name(f"{path.name}.{dict(IMAGE_FILTERS).get(chosen, 'png')}")
+        try:
+            written = self.save_image(path, plot=plot)
+        except TractError as exc:
+            QMessageBox.warning(self, "TRACT", str(exc))
+            return
+        self._last_dir = written.parent
+
+    def build_plot_menu(self, plot) -> QMenu:
+        """Menu construction only -- never exec(), so tests can drive it."""
+        menu = QMenu(self)
+        has = plot.has_content()
+        menu.addAction("Save image…", lambda: self._save_image(plot)).setEnabled(has)
+        menu.addAction("Copy image", lambda: self._copy_image(plot)).setEnabled(has)
+        menu.addSeparator()
+        point = plot.context_point
+        v = menu.addAction("Add vertical marker here",
+                           lambda: plot.add_marker("vertical"))
+        h = menu.addAction("Add horizontal marker here",
+                           lambda: plot.add_marker("horizontal"))
+        v.setEnabled(point is not None)
+        h.setEnabled(point is not None)
+        rm = menu.addAction("Remove nearest marker", plot.remove_nearest_marker)
+        rm.setEnabled(bool(plot.markers) and point is not None)
+        cl = menu.addAction("Clear all markers", plot.clear_markers)
+        cl.setEnabled(bool(plot.markers))
+        return menu
+
+    def _on_plot_menu(self, plot, pos) -> None:                   # pragma: no cover
+        plot.context_point = plot.data_point_at(pos)
+        self.build_plot_menu(plot).exec(plot.mapToGlobal(pos))
+
+    def set_marker_style(self, style: dict) -> None:
+        for plot in self._plots:
+            plot.set_marker_style(style)
+
+    # --------------------------------------------------------------- export
+    def csv(self) -> str:
+        if self.result is None:
+            raise TractError("nothing analysed yet")
+        return csv_text(self.data, self.result)
+
+    def _export_csv(self) -> None:                                # pragma: no cover
+        if self.result is None:
+            return
+        default = str(self.data.folder / "tract_results.csv")
+        name, _ = QFileDialog.getSaveFileName(self, "Export CSV", default, "CSV (*.csv)")
+        if not name:
+            return
+        try:
+            Path(name).write_text(self.csv(), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "TRACT", f"could not write {name}: {exc}")
+
+    def _choose(self) -> None:                                    # pragma: no cover
+        start = str(self._last_dir or Path.home())
+        d = QFileDialog.getExistingDirectory(self, "TRACT experiment (expno) folder",
+                                             start)
+        if d:
+            self.load(Path(d))
+
+    def _choose_vd(self) -> None:                                 # pragma: no cover
+        start = str(self._path or self._last_dir or Path.home())
+        f, _ = QFileDialog.getOpenFileName(self, "vd list", start)
+        if f:
+            self.set_vd_file(Path(f))
+
+    def set_vd_file(self, path) -> None:
+        self._vd_override = Path(path)
+        self.reload()
+
+    # --------------------------------------------------------- drag & drop
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat(MIME_DATASET):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if event.mimeData().hasFormat(MIME_DATASET):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        if self.handle_mime_data(event.mimeData()):
+            event.acceptProposedAction()
+
+    def handle_mime_data(self, mime) -> bool:
+        """Load the first dropped experiment."""
+        if not mime.hasFormat(MIME_DATASET):
+            return False
+        try:
+            payload = json.loads(bytes(mime.data(MIME_DATASET)).decode("utf-8"))
+            paths = [Path(item["path"]) for item in payload]
+        except (ValueError, UnicodeDecodeError, TypeError, KeyError):
+            return False
+        if not paths:
+            return False
+        self.load(paths[0])
+        return True
+
+    # ------------------------------------------------------------- closing
+    def closeEvent(self, event):
+        """Closing only hides the window: pending requests are dropped, a job
+        already running finishes and its result is shown on the next open."""
+        self._debounce.stop()
+        self._want = None
+        super().closeEvent(event)
+
+    def shutdown(self) -> None:
+        """For the main window's close: no result may arrive after this.
+
+        The pool is not cleared: it never holds a queued job (one at a time),
+        and clearing a job that was just handed to it would leave _job set
+        with no result ever coming -- the panel would stay busy for good.
+        """
+        self._closing = True
+        self._debounce.stop()
+        self._want = None

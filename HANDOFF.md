@@ -1086,3 +1086,46 @@ style); parent it to the window after the toolbar so it outlives the buttons.
   Differences of differences are not rebuilt (one level only).
 - `combine_refusal` holds the reason for the last refused Subtract/Add; the
   window's status message is built from it (the old fixed text said "1D").
+
+## TRACT window (0.9.36)
+
+The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
+
+- **Layers**: `domain/tract.py` (numpy only: processing, integration, tau_c),
+  `infrastructure/tract_reader.py` (acqus + ser + vd list -> `TractData`),
+  `services/tract_analysis.py` (scipy curve_fit / find_peaks, the staged
+  `TractAnalysis`, report and CSV text), `ui/tract_panel.py` (the window).
+- **Oracle**: `tests/tract_reference_core.py` is the standalone tract_core.py,
+  unchanged. `test_tract.py` compares every stage with it (spectra 1e-15,
+  rates and tau_c 1e-8, report and CSV text identical). Do not edit the
+  oracle; a difference is either listed in test_tract.py's docstring as a
+  deliberate change or it is a regression.
+- **Staged cache** (`Settings.processing_key` / `integration_key`): physics
+  settings (field, CSA set, S^2, MC samples) must NOT appear in either key --
+  that is what makes a preset change cost ~1 ms instead of a full re-run.
+  The range IS in the processing key when p0 is automatic (the p0 search
+  runs over the integration range); baseline nodes only in region mode.
+  A new setting goes in the key of the first stage that uses it.
+- **tau_c for many eta at once** (`_solve_x`): 4x + 3x/(1+x^2) is strictly
+  increasing (slope >= 4 - 3/8), so the root is unique and bracketed by
+  [b/7, b/4]; safeguarded Newton. Matches np.roots to 1e-12. Do not go back
+  to one np.roots per Monte-Carlo sample (6000 calls, ~75% of the old run).
+- **Threading**: one `_Job` at a time on the panel's own one-thread pool;
+  requests coalesce (`_want`), settings are read when a job STARTS, so a
+  load's acqus group delay and BF1 are in the boxes before the next run.
+  Jobs are Python-owned (`setAutoDelete(False)`) and held in `_LIVE_JOBS`
+  until the GUI slot drops them. Never `pool.clear()`: a job just handed to
+  the pool would vanish with `_job` still set and the panel busy for good.
+- **Drawing**: only plots on the visible tab; others are marked stale and
+  drawn on tab change, on show, or before Save/Copy image (`_ensure_drawn`).
+  A physics-only result marks just the decay and sliding plots stale.
+  `_TractPlot` fixes the base DPI at 100 (a high rc figure.dpi made the text
+  huge; Qt does the HiDPI scaling).
+- **Menu check is cheap**: `_sync_tract_action` runs on every File menu open.
+  Canvas selection first (pulse_program from the drop payload; acqus only if
+  it is empty), then a SINGLE explorer selection -- counted without touching
+  disk (`_single_selected_dataset`, not `_selected_expnos`, which stats an
+  acqus per row). Pinned by `test_menu_check_never_touches_disk_for_a_multi_selection`.
+- **Nothing TRACT-related is imported at start-up** (pinned by
+  `test_start_up_does_not_import_the_tract_code`): `_show_tract` imports the
+  panel; scipy is imported inside the fit functions, on the worker.
