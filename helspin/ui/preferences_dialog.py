@@ -209,7 +209,7 @@ class PreferencesDialog(QDialog):
     def __init__(self, styles=None, grid_spacing=None, x_decimals=None,
                  label_scale=1.0, opacity=1.0, cursor_decimals=2,
                  grid_spacing_y=None, palette=None, marker_style=None,
-                 parent=None):
+                 trace_style=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
 
@@ -405,6 +405,31 @@ class PreferencesDialog(QDialog):
 
         self._marker_colour = _ColorSwatch(marker_style.get("color", "#888888"))
 
+        # 2D cursor traces (0.9.35): one colour for every map's trace, with
+        # width, style and opacity -- the same four controls as the markers.
+        # Defaults: black, 0.5, dotted, 75 %, so a trace never hides contours.
+        trace_style = dict(trace_style or {})
+        self._trace_width = QDoubleSpinBox()
+        self._trace_width.setDecimals(1)
+        self._trace_width.setRange(0.1, 10.0)
+        self._trace_width.setSingleStep(0.1)
+        self._trace_width.setValue(float(trace_style.get("width", 0.5)))
+        self._trace_width.setToolTip("Line width of the 2D cursor traces.")
+        self._trace_alpha = QDoubleSpinBox()
+        self._trace_alpha.setDecimals(2)
+        self._trace_alpha.setRange(0.05, 1.0)
+        self._trace_alpha.setSingleStep(0.05)
+        self._trace_alpha.setValue(float(trace_style.get("alpha", 0.75)))
+        self._trace_alpha.setToolTip("Opacity of the 2D cursor traces.")
+        self._trace_dash = QComboBox()
+        for label, value in (
+            ("dotted", ":"), ("dashed", "--"), ("solid", "-"), ("dash-dot", "-."),
+        ):
+            self._trace_dash.addItem(label, value)
+        index = self._trace_dash.findData(trace_style.get("dash", ":"))
+        self._trace_dash.setCurrentIndex(max(index, 0))
+        self._trace_colour = _ColorSwatch(trace_style.get("color", "#000000"))
+
         self._label_scale = QDoubleSpinBox()
         self._label_scale.setDecimals(2)
         self._label_scale.setRange(0.3, 4.0)
@@ -465,8 +490,27 @@ class PreferencesDialog(QDialog):
             "Defaults match the cursor crosshair."
         )
 
+        trace_holder = QWidget()
+        trace_row = QHBoxLayout(trace_holder)
+        trace_row.setContentsMargins(0, 0, 0, 0)
+        trace_row.addWidget(QLabel("2D traces:"))
+        trace_row.addWidget(QLabel("colour"))
+        trace_row.addWidget(self._trace_colour)
+        trace_row.addWidget(QLabel("width"))
+        trace_row.addWidget(self._trace_width)
+        trace_row.addWidget(QLabel("style"))
+        trace_row.addWidget(self._trace_dash)
+        trace_row.addWidget(QLabel("opacity"))
+        trace_row.addWidget(self._trace_alpha)
+        trace_row.addStretch(1)
+        trace_holder.setToolTip(
+            "Appearance of the traces at the cursor on 2D maps (right-click ->\n"
+            "Trace F2 / F1 / F1 + F2). One colour for every map's trace."
+        )
+
         layout.addWidget(axis_holder)
         layout.addWidget(marker_holder)
+        layout.addWidget(trace_holder)
         layout.addWidget(reset_button, 0, Qt.AlignLeft)
         layout.addWidget(note)
         layout.addWidget(buttons)
@@ -535,6 +579,15 @@ class PreferencesDialog(QDialog):
             "width": float(self._marker_width.value()),
             "dash": self._marker_dash.currentData(),
             "alpha": float(self._marker_alpha.value()),
+        }
+
+    def trace_style(self) -> dict:
+        """Appearance of the 2D cursor traces."""
+        return {
+            "color": self._trace_colour.color(),
+            "width": float(self._trace_width.value()),
+            "dash": self._trace_dash.currentData(),
+            "alpha": float(self._trace_alpha.value()),
         }
 
     def opacity(self) -> float:

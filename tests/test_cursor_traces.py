@@ -9,7 +9,8 @@ position -- right menu: show trace F1, or F2, or both". Rules pinned here:
 * the row is the data row nearest the cursor's F1, drawn along F2 with its
   baseline at THAT row's ppm, positive up the screen; the column likewise,
   positive to the left (towards higher ppm);
-* every drawn map gets its slice, in the colour it is drawn in; one scale
+* every drawn map gets its slice, all in the one trace style from
+  Preferences (0.9.35: colour, width, line style, opacity); one scale
   for all of them (intensity x Y scale, the tallest value in view reaching
   the trace height), so overlaid maps compare as scaled;
 * side by side, every panel shows its map's slice, and the hovered panel
@@ -114,6 +115,7 @@ def test_the_trace_items_are_in_the_2d_menu(qtbot):
     items = menu_items(canvas)
     for text in ("Trace F2 (row)", "Trace F1 (column)", "Trace F1 + F2"):
         assert items[text].isCheckable() and not items[text].isChecked()
+    assert items["Trace off"].isCheckable() and items["Trace off"].isChecked()
     height = items["Trace height"]
     assert not height.isEnabled()          # nothing to size while off
     assert [a.text() for a in height.menu().actions()] == [
@@ -132,6 +134,11 @@ def test_menu_items_toggle_and_exclude_each_other(qtbot):
     assert canvas.trace_mode() == canvas.TRACE_BOTH
     menu_items(canvas)["Trace F1 + F2"].trigger()       # clicked again: off
     assert canvas.trace_mode() == canvas.TRACE_OFF
+    menu_items(canvas)["Trace F1 (column)"].trigger()
+    assert not menu_items(canvas)["Trace off"].isChecked()
+    menu_items(canvas)["Trace off"].trigger()            # 0.9.35: explicit off
+    assert canvas.trace_mode() == canvas.TRACE_OFF
+    assert menu_items(canvas)["Trace off"].isChecked()
 
 
 def test_no_trace_items_in_1d(qtbot):
@@ -216,7 +223,7 @@ def test_both_draws_a_row_and_a_column(qtbot):
     assert canvas._crosshair[0].get_xdata()[0] == pytest.approx(8.0)
 
 
-def test_overlaid_maps_share_one_scale_and_their_own_colours(qtbot):
+def test_overlaid_maps_share_one_scale_and_one_trace_colour(qtbot):
     """Half the intensity -> half the trace: one scale for every map."""
     canvas = canvas_with(qtbot, a=peak_map(100.0), b=peak_map(50.0))
     canvas.set_trace_mode(canvas.TRACE_F2)
@@ -225,9 +232,9 @@ def test_overlaid_maps_share_one_scale_and_their_own_colours(qtbot):
     assert len(lines) == 2
     heights = [np.max(np.abs(np.asarray(line.get_ydata()) - PEAK_F1)) for line in lines]
     assert heights[1] == pytest.approx(heights[0] / 2, rel=1e-6)
-    colours = {line.get_color() for line in lines}
-    assert colours == {canvas._name_colour_2d(t) for t in canvas.traces}
-    assert len(colours) == 2
+    # 0.9.35: one colour for every map's trace (Preferences), not the map's
+    assert {line.get_color() for line in lines} == {
+        canvas.cursor_trace_style()["color"]}
 
 
 def test_y_scale_scales_the_trace_of_that_map(qtbot):

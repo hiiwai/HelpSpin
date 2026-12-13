@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.34
+Version 0.9.35
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -206,11 +206,16 @@ Right-click a 2D map and choose **Trace F2 (row)**, **Trace F1 (column)** or
 **Trace F1 + F2**: the 1D slice through the map at the cursor is drawn on the
 map and follows the pointer. The row is the one nearest the cursor's F1 and
 is drawn along F2, positive up; the column is drawn along F1, positive to the
-left. Click the ticked item again to turn traces off.
+left. **Trace off** (ticked while no trace is shown) turns them off; so does
+clicking the ticked item again.
 
-- Every map on the plot gets its own slice, in its colour, all on **one
-  scale** (intensity × Y scale): overlaid maps compare as you have scaled
-  them, and the wheel changes the selected map's trace with its contours.
+- Every map on the plot gets its own slice, all on **one scale** (intensity ×
+  Y scale): overlaid maps compare as you have scaled them, and the wheel
+  changes the selected map's trace with its contours.
+- How traces look is set in **Preferences → 2D traces**: one colour for every
+  trace, width, style (dotted, dashed, solid, dash-dot) and opacity. Default:
+  black, dotted, 0.5, 75 % opacity, so a trace does not hide the contours.
+  Remembered between sessions, like the marker style.
   The tallest point in view reaches a quarter of the plot; **Trace height →
   Taller / Shorter / Reset** changes that.
 - Side by side, every panel shows its slice at the same position.

@@ -306,6 +306,12 @@ limit again; anything that grows faster than linearly must be fixed first.
   TRACE_HEIGHT; cached on axes id, limits, matrix id and Y scale
   (`_trace_reference`). Plotted with scalex/scaley=False so they never move
   the view. Not in sessions or undo. `tests/test_cursor_traces.py`.
+- **Trace style is ONE style for all maps** (0.9.35, decided by the user):
+  `SpectrumCanvas.TRACE_STYLE_DEFAULT` (black, 0.5, ":", 0.75), set with
+  `set_cursor_trace_style` from Preferences -> 2D traces, persisted as
+  `trace_style` in the display prefs (sanitised like `marker_style`). Invalid
+  values are ignored -- a bad stored colour must never reach ax.plot, which
+  would raise on every mouse move. "Trace off" is its own menu item.
 - **RIGHT_MARGIN is reserved in tight_layout** for the y label. It is drawn
   outside the axes and tight_layout runs before it exists, so without the
   reservation matplotlib clips it off the figure. Assert with

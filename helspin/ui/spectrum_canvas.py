@@ -22,6 +22,7 @@ from pathlib import Path
 import contourpy
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.colors import is_color_like
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -634,6 +635,11 @@ class SpectrumCanvas(QWidget):
     TRACE_HEIGHT = 0.25
     TRACE_HEIGHT_STEP = 1.5
     TRACE_HEIGHT_LIMITS = (0.02, 20.0)
+    # How every cursor trace is drawn (0.9.35): ONE colour for all maps, set
+    # with width, line style and opacity in Preferences. Dotted, thin and
+    # slightly transparent by default, so a trace never hides a contour.
+    TRACE_STYLE_DEFAULT = {"color": "#000000", "width": 0.5, "dash": ":",
+                           "alpha": 0.75}
 
     def __init__(self, reader=None, pool: QThreadPool | None = None, parent=None):
         super().__init__(parent)
@@ -728,6 +734,7 @@ class SpectrumCanvas(QWidget):
         self._trace_mode = self.TRACE_OFF
         self._trace_height = self.TRACE_HEIGHT
         self._trace_reference_cache = None   # (key, reference intensity)
+        self._cursor_trace_style = dict(self.TRACE_STYLE_DEFAULT)
         # Pinned markers: (orientation, value) in DATA coordinates, so they
         # stay on the feature through pan, zoom and rescale rather than on a
         # fixed part of the screen -- a marker that drifts off the peak it
@@ -2924,6 +2931,11 @@ class SpectrumCanvas(QWidget):
                     text, lambda *_args, m=mode: self._toggle_trace_mode(m))
                 action.setCheckable(True)
                 action.setChecked(self._trace_mode == mode)
+            # An explicit way out (0.9.35), ticked while no trace is shown.
+            off = menu.addAction("Trace off",
+                                 lambda *_args: self.set_trace_mode(self.TRACE_OFF))
+            off.setCheckable(True)
+            off.setChecked(self._trace_mode == self.TRACE_OFF)
             height = menu.addMenu("Trace height")
             height.addAction("Taller", lambda: self._rescale_trace_from_menu(
                 self.TRACE_HEIGHT_STEP))
@@ -4112,6 +4124,34 @@ class SpectrumCanvas(QWidget):
     def trace_height(self) -> float:
         return self._trace_height
 
+    def cursor_trace_style(self) -> dict:
+        """color / width / dash / alpha of every cursor trace (Preferences)."""
+        return dict(self._cursor_trace_style)
+
+    def set_cursor_trace_style(self, **style) -> None:
+        """Override colour, width, dash or alpha; unknown or invalid values
+        are ignored. Shown traces are redrawn with it at the next move."""
+        casts = {"color": str, "width": float, "dash": str, "alpha": float}
+        for key, cast in casts.items():
+            if style.get(key) is None:
+                continue
+            try:
+                value = cast(style[key])
+            except (TypeError, ValueError):
+                continue
+            if key == "width" and not (math.isfinite(value) and value > 0):
+                continue
+            if key == "alpha":
+                if not math.isfinite(value):
+                    continue
+                value = min(max(value, 0.05), 1.0)
+            if key == "dash" and value not in ("-", "--", ":", "-."):
+                continue
+            if key == "color" and not is_color_like(value):
+                continue        # a bad stored colour must not break drawing
+            self._cursor_trace_style[key] = value
+        self._clear_crosshair()
+
     def scale_trace_height(self, factor: float | None) -> None:
         """Multiply the trace height by ``factor``; None resets it."""
         if factor is None:
@@ -4187,6 +4227,9 @@ class SpectrumCanvas(QWidget):
             return []          # nothing but zeros (or NaN) in view
         rows_wanted = mode in (self.TRACE_F2, self.TRACE_BOTH)
         cols_wanted = mode in (self.TRACE_F1, self.TRACE_BOTH)
+        style = self._cursor_trace_style
+        line_style = {"color": style["color"], "linewidth": style["width"],
+                      "linestyle": style["dash"], "alpha": style["alpha"]}
         lines = []
         for ax, maps in self._map_axes:
             left, right = ax.get_xlim()
@@ -4200,7 +4243,6 @@ class SpectrumCanvas(QWidget):
                 if matrix.ndim != 2 or matrix.shape != (f1.size, f2.size):
                     continue
                 gain = self._trace_height * abs(float(trace.y_scale)) / reference
-                colour = self._name_colour_2d(trace)
                 if rows_wanted and _within(f1, y):
                     row = _nearest(f1, y)
                     cols = crop_slice(f2, left, right)
@@ -4209,9 +4251,8 @@ class SpectrumCanvas(QWidget):
                     # "positive = up the screen" holds either way.
                     ys = f1[row] + values * gain * (top - bottom)
                     (line,) = ax.plot(
-                        f2[cols], ys, color=colour, linewidth=1.0, zorder=6,
-                        scalex=False, scaley=False, label="_trace_f2",
-                        gid="cursor-trace-f2",
+                        f2[cols], ys, zorder=6, scalex=False, scaley=False,
+                        label="_trace_f2", gid="cursor-trace-f2", **line_style,
                     )
                     lines.append(line)
                 if cols_wanted and _within(f2, x):
@@ -4220,9 +4261,8 @@ class SpectrumCanvas(QWidget):
                     values = matrix[rows, col].astype(float)
                     xs = f2[col] + values * gain * (left - right)
                     (line,) = ax.plot(
-                        xs, f1[rows], color=colour, linewidth=1.0, zorder=6,
-                        scalex=False, scaley=False, label="_trace_f1",
-                        gid="cursor-trace-f1",
+                        xs, f1[rows], zorder=6, scalex=False, scaley=False,
+                        label="_trace_f1", gid="cursor-trace-f1", **line_style,
                     )
                     lines.append(line)
         return lines

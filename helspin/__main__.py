@@ -1019,6 +1019,7 @@ class MainWindow(QMainWindow):
             "opacity": self._canvas.set_trace_opacity,
             "cursor_decimals": self._canvas.set_cursor_decimals,
             "marker_style": lambda value: self._canvas.set_marker_style(**value),
+            "trace_style": lambda value: self._canvas.set_cursor_trace_style(**value),
         }
         for key, setter in setters.items():
             if key in saved:
@@ -1038,6 +1039,7 @@ class MainWindow(QMainWindow):
             opacity=self._canvas.trace_opacity(),
             cursor_decimals=self._canvas.cursor_decimals(),
             marker_style=self._canvas.marker_style(),
+            trace_style=self._canvas.cursor_trace_style(),
             grid_spacing_y=self._canvas.grid_spacing_y(),
             palette=self._palette_name,
             parent=self,
@@ -1055,6 +1057,7 @@ class MainWindow(QMainWindow):
         self._canvas.set_trace_opacity(dialog.opacity())
         self._canvas.set_cursor_decimals(dialog.cursor_decimals())
         self._canvas.set_marker_style(**dialog.marker_style())
+        self._canvas.set_cursor_trace_style(**dialog.trace_style())
         cest = getattr(self, "_cest_panel", None)
         if cest is not None:
             cest.set_marker_style(self._canvas.marker_style())
@@ -1071,6 +1074,7 @@ class MainWindow(QMainWindow):
             "opacity": self._canvas.trace_opacity(),
             "cursor_decimals": self._canvas.cursor_decimals(),
             "marker_style": self._canvas.marker_style(),
+            "trace_style": self._canvas.cursor_trace_style(),
             "palette": self._palette_name,
         })
         self._sync_spectrum_list()

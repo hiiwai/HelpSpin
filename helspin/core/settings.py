@@ -182,6 +182,10 @@ def load_display_prefs() -> dict:
     marker = _sanitize_marker_style(parsed.get("marker_style"))
     if marker:
         out["marker_style"] = marker
+    # The 2D cursor-trace line (0.9.35): the same four fields as a marker.
+    trace = _sanitize_marker_style(parsed.get("trace_style"))
+    if trace:
+        out["trace_style"] = trace
     return out
 
 
@@ -217,6 +221,9 @@ def save_display_prefs(values: dict) -> None:
     marker = _sanitize_marker_style(values.get("marker_style"))
     if marker:
         keep["marker_style"] = marker
+    trace = _sanitize_marker_style(values.get("trace_style"))
+    if trace:
+        keep["trace_style"] = trace
     settings = _settings()
     settings.setValue(_DISPLAY_KEY, json.dumps(keep))
     settings.sync()

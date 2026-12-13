@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.35 - 2026-12-13 (test build -- not published until confirmed)
+
+### Added: Trace off, and how 2D cursor traces look
+
+Requested after 0.9.34: "trace off and preference for line width and colour,
+opacity, dotted".
+
+- **Trace off** in the 2D right-click menu, under Trace F2 / F1 / F1 + F2,
+  ticked while no trace is shown. Clicking the ticked trace item still turns
+  traces off too.
+- **Preferences -> 2D traces**: colour, width, style (dotted, dashed, solid,
+  dash-dot) and opacity, next to the marker settings, remembered between
+  sessions. One colour for every map's trace (before: each map's own colour).
+- Default: black, dotted, width 0.5, 75 % opacity -- a trace no longer hides
+  the contours it crosses.
+
+1736 tests (17 new).
+
 ## 0.9.34 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Added: traces at the cursor in 2D
