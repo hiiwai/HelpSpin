@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.39
+Version 0.9.40
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -844,8 +844,11 @@ The window reads the raw `ser`, the `vdlist` (or `lists/vd/<VDLIST>` in
 TopSpin 5) and acqus, and works on its own thread: HelSpin stays usable while
 it reads and fits.
 
-- **Analyse** (bottom of the settings, Ctrl+R / ⌘R) recalculates with the
-  settings as shown, including a number typed but not yet confirmed. Choices
+- **Analyse** (bottom of the settings, Ctrl+R / ⌘R) recalculates everything
+  with the settings as shown, including a number typed but not yet confirmed:
+  processing, peak picking, every fit and the Monte Carlo start again from the
+  FIDs, and the plots on every tab, the per-peak table and the report are
+  redrawn. Choices
   (parameter set, mode, size, automatic p0) also apply at once, and a number
   box applies on Enter. A parameter set, field or S² change re-calculates τc
   only and is immediate; processing and integration changes re-fit.

@@ -13,8 +13,10 @@ CEST), so one program does both. Why it is no longer slow:
 * This module, scipy.optimize and the TRACT code are imported when the window
   is first opened, so HelSpin's start-up costs exactly what it did.
 
-Choices apply as soon as they are made and number boxes on Enter; the Analyse
-button (back in 0.9.38) takes every box's text, typed or not, and recalculates.
+Choices apply as soon as they are made and number boxes on Enter (cached,
+fast). The Analyse button (back in 0.9.38) takes every box's text, typed or
+not, and recalculates EVERYTHING from the FIDs with nothing reused, then
+redraws every plot, the table and the report (0.9.40).
 Plots have the same right-click menu as the CEST panel: Save image, Copy image
 and markers.
 """
@@ -183,13 +185,15 @@ class _JobSignals(QObject):
 class _Job(QRunnable):
     """Read (if needed) and analyse off the GUI thread. No Qt state touched."""
 
-    def __init__(self, path: Path, vd_file, analysis, settings: Settings):
+    def __init__(self, path: Path, vd_file, analysis, settings: Settings,
+                 full: bool = False):
         super().__init__()
         self.setAutoDelete(False)
         self.path = path
         self.vd_file = vd_file
         self.analysis = analysis          # None: read the dataset first
         self.settings = settings
+        self.full = full                  # Analyse: everything from the FIDs
         self.signals = _JobSignals()
 
     def run(self) -> None:
@@ -613,18 +617,23 @@ class TractPanel(QWidget):
         if self._path is None:
             self.summary.setText(NO_DATA_HINT)
             return
-        self._request("analyse")
+        # A full recalculation (0.9.40, requested: "analyse should recalculate,
+        # and the report and fitting -- everything -- should be updated"):
+        # processing, peak picking, every fit and the Monte Carlo start again
+        # from the FIDs, and every plot is redrawn, also on the hidden tabs.
+        self._request("full")
+
+    _PRIORITY = {None: 0, "analyse": 1, "full": 2, "load": 3}
 
     def _request(self, kind: str) -> None:
         """Run now, or after the job in flight. Requests coalesce: only the
-        latest settings are ever analysed, so typing never queues a backlog."""
+        latest settings are ever analysed, so typing never queues a backlog;
+        the most thorough kind asked for wins (load > full > analyse)."""
         if self._closing or self._path is None:
             return
         self._debounce.stop()
-        if kind == "load" or self._want == "load":
-            self._want = "load"
-        else:
-            self._want = "analyse"
+        if self._PRIORITY[kind] > self._PRIORITY[self._want]:
+            self._want = kind
         if self._job is None:
             self._start_next()
 
@@ -633,10 +642,17 @@ class TractPanel(QWidget):
         if kind is None or self._path is None:
             return
         for_load = kind == "load" or self._analysis is None
+        full = kind == "full" and not for_load
         st, notes = self.settings(for_load=for_load)
         self._setting_notes = notes
-        job = _Job(self._path, self._vd_override,
-                   None if for_load else self._analysis, st)
+        if for_load:
+            analysis = None
+        elif full:
+            # A fresh analysis object: no cached spectra or fits are reused.
+            analysis = TractAnalysis(self._analysis.data)
+        else:
+            analysis = self._analysis
+        job = _Job(self._path, self._vd_override, analysis, st, full=full)
         job.signals.finished.connect(self._on_finished)
         job.signals.failed.connect(self._on_failed)
         self._job = job
@@ -672,10 +688,13 @@ class TractPanel(QWidget):
                 self._show_dataset(analysis.data)
             if self.chk_auto.isChecked():
                 self._set_quietly(self.sp_p0, result.p0)
-            physics_only = (not new_data and previous is not None
+            full = new_data or job.full
+            physics_only = (not full and previous is not None
                             and previous.settings.integration_key(analysis.data)
                             == result.settings.integration_key(analysis.data))
             self._show_result(physics_only)
+            if job.full:
+                self._draw_all()
         except Exception as exc:                          # noqa: BLE001
             # Never let a display error stop later runs: before 0.9.39 an
             # exception here skipped _start_next, so queued edits were lost.
@@ -766,6 +785,12 @@ class TractPanel(QWidget):
             if plot in self._stale:
                 self._stale.discard(plot)
                 self._draw(plot)
+
+    def _draw_all(self) -> None:
+        """Redraw every plot now, the hidden tabs included."""
+        for plot in self._plots:
+            self._stale.discard(plot)
+            self._draw(plot)
 
     def showEvent(self, event):
         super().showEvent(event)

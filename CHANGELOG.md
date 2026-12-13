@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.40 - 2026-12-13 (test build -- not published until confirmed)
+
+### Changed: TRACT Analyse recalculates and redraws everything
+
+Requested: "analyse should recalculate, and the report and fitting --
+everything -- should be updated".
+
+- **Analyse** now starts again from the FIDs with nothing reused: processing,
+  peak picking, every decay fit, the per-peak and sliding-window fits and the
+  Monte Carlo. Then every plot is redrawn -- the hidden tabs too -- with the
+  per-peak table and the report. Before, Analyse reused the cached spectra
+  and fits and redrew only what the change could affect.
+- About 0.6 s here; the window stays responsive while it runs.
+- Edits still apply on their own as before (quick, cached); Analyse is the
+  complete run.
+
+1863 tests (3 new).
+
 ## 0.9.39 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Fixed: TRACT -- edits that did not change the result

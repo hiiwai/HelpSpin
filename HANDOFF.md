@@ -1125,6 +1125,10 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   A physics-only result marks just the decay and sliding plots stale.
   `_TractPlot` fixes the base DPI at 100 (a high rc figure.dpi made the text
   huge; Qt does the HiDPI scaling).
+- **Analyse = full recalculation** (0.9.40, requested): a fresh
+  TractAnalysis (no cached spectra or fits), then `_draw_all` (hidden tabs
+  too), table and report. Auto-apply on edits stays cached. Request kinds
+  coalesce by priority load > full > analyse (`_PRIORITY`).
 - **Analyse button is required** (0.9.38; "the analysis button disappeared, I
   can not recalculate"). Number boxes use keyboardTracking(False), and on
   macOS clicking a push button or a plot does not take focus, so a typed value
