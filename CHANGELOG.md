@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.38 - 2026-12-13 (test build -- not published until confirmed)
+
+### Fixed: TRACT window -- Analyse button back
+
+Reported on 0.9.37: "the analysis button at the bottom disappeared, I can not
+recalculate depending on the model and parameters".
+
+- **Analyse** is back at the bottom of the settings (Ctrl+R / Cmd+R). It
+  takes the text of every number box -- also a value typed without Enter --
+  and recalculates. On macOS clicking a button or a plot does not take the
+  focus from a box, so a typed value was never applied by itself.
+- Choices (parameter set, mode, size, automatic p0) still apply at once.
+- The Data box no longer cuts off its text (Info stopped at "BF1"): folder,
+  info and vd list are short lines, full paths in the tooltips.
+
+### Changed: default look of the 2D cursor traces
+
+- Blue, solid, width 1.0, 95 % opacity (0.9.35-0.9.37: black, dotted, 0.5,
+  75 %). A saved copy of the old default is ignored, so it changes without a
+  visit to Preferences; a style you chose yourself is kept.
+
+1822 tests (5 new).
+
 ## 0.9.37 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Fixed: no TRACT button

@@ -307,7 +307,10 @@ limit again; anything that grows faster than linearly must be fixed first.
   (`_trace_reference`). Plotted with scalex/scaley=False so they never move
   the view. Not in sessions or undo. `tests/test_cursor_traces.py`.
 - **Trace style is ONE style for all maps** (0.9.35, decided by the user):
-  `SpectrumCanvas.TRACE_STYLE_DEFAULT` (black, 0.5, ":", 0.75), set with
+  `SpectrumCanvas.TRACE_STYLE_DEFAULT` (0.9.38: blue #0072b2, 1.0, "-", 0.95;
+  0.9.35-0.9.37: black, 0.5, ":", 0.75 -- a saved copy of THAT is dropped on
+  load, `settings._is_old_trace_default`, since OK in Preferences saved it
+  without it ever being chosen), set with
   `set_cursor_trace_style` from Preferences -> 2D traces, persisted as
   `trace_style` in the display prefs (sanitised like `marker_style`). Invalid
   values are ignored -- a bad stored colour must never reach ax.plot, which
@@ -1121,6 +1124,14 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   A physics-only result marks just the decay and sliding plots stale.
   `_TractPlot` fixes the base DPI at 100 (a high rc figure.dpi made the text
   huge; Qt does the HiDPI scaling).
+- **Analyse button is required** (0.9.38; "the analysis button disappeared, I
+  can not recalculate"). Number boxes use keyboardTracking(False), and on
+  macOS clicking a push button or a plot does not take focus, so a typed value
+  is never confirmed. `analyse_now` calls interpretText() on every spin box,
+  then runs. Do not remove it in favour of auto-apply again.
+- **Data labels are explicit short lines, no word wrap** (0.9.38): wrapped
+  QLabels in the form layout inside the scroll area were cut off on macOS.
+  Full paths go in tooltips.
 - **Toolbar TRACT… is shown only while the plot's selected spectrum is TRACT**
   (0.9.37, "tract button only for tract data"; 0.9.36 had the File menu item
   only and it was not found). `_sync_tract_button` runs on tracesChanged,

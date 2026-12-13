@@ -107,6 +107,48 @@ def test_choices_apply_at_once_number_boxes_after_a_pause(qtbot, panel, gb1):
     assert panel.result.settings.mc_samples == 1000
 
 
+def test_analyse_button_is_back_at_the_bottom(panel):
+    """Reported on 0.9.37: "analysis button at the bottom disappeared, I can
+    not recalculate depending on the model and parameters"."""
+    assert panel.btn_run.text() == "Analyse" and panel.btn_run.isEnabled()
+    layout = panel.btn_run.parentWidget().layout()
+    order = [layout.itemAt(i).widget() for i in range(layout.count())]
+    assert order.index(panel.btn_run) > order.index(panel.sp_mc.parentWidget())
+    panel.analyse_now()                          # no data: says what to do
+    assert "No TRACT experiment loaded" in panel.summary.text()
+
+
+def test_analyse_takes_a_typed_but_unconfirmed_number(qtbot, panel, gb1):
+    """On macOS clicking a button does not take focus, so a number typed into
+    a box was never confirmed and auto-apply never saw it."""
+    panel.load(gb1)
+    wait(qtbot, panel)
+    panel.sp_csa.lineEdit().setText("150.0")     # typed, no Enter, no focus out
+    assert panel.sp_csa.value() != 150.0
+    panel.btn_run.click()
+    wait(qtbot, panel)
+    assert panel.result.settings.csa_ppm == 150.0
+    assert panel.preset_keys[panel.cb_preset.currentIndex()] == "custom"
+    runs = dict(panel._analysis.runs)
+    panel.btn_run.click()                        # nothing changed: still recalculates
+    wait(qtbot, panel)
+    assert panel._analysis.runs["physics"] == runs["physics"] + 1
+
+
+def test_data_labels_are_short_lines_with_full_paths_in_tooltips(qtbot, panel, gb1):
+    """Wrapped labels were cut off on macOS ("BF1" and the rest missing)."""
+    panel.load(gb1)
+    wait(qtbot, panel)
+    assert panel.lbl_folder.text() == "GB1/3"
+    assert panel.lbl_folder.toolTip() == str(gb1)
+    info = panel.lbl_info.text().split("\n")
+    assert len(info) == 3 and "BF1 600.13 MHz" in info[1] and "20 pairs" in info[2]
+    assert panel.lbl_vd.text().startswith("vdlist\n20 delays")
+    assert panel.lbl_vd.toolTip() == str(gb1 / "vdlist")
+    assert not any(w.wordWrap() for w in (panel.lbl_folder, panel.lbl_info,
+                                          panel.lbl_vd))
+
+
 def test_processing_change_reprocesses(qtbot, panel, gb1):
     panel.load(gb1)
     wait(qtbot, panel)

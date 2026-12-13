@@ -2,9 +2,10 @@
 
 Requested after 0.9.34: "trace off, and preferences for the line width,
 colour, opacity, dotted". Decided: ONE colour for every map's trace (not each
-map's own), dotted, width 0.5, 75 % opacity by default; set in Preferences
-next to the markers and remembered like them. "Trace off" is its own item in
-the right-click menu, ticked while no trace is shown.
+map's own); set in Preferences next to the markers and remembered like them.
+"Trace off" is its own item in the right-click menu, ticked while no trace is
+shown. Default since 0.9.38: blue, solid, width 1.0, 95 % opacity (0.9.35-0.9.37:
+black, dotted, 0.5, 75 %; a saved copy of that old default is dropped).
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ from .test_cursor_traces import (
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
-DEFAULT = {"color": "#000000", "width": 0.5, "dash": ":", "alpha": 0.75}
+DEFAULT = {"color": "#0072b2", "width": 1.0, "dash": "-", "alpha": 0.95}
+OLD_DEFAULT = {"color": "#000000", "width": 0.5, "dash": ":", "alpha": 0.75}
 
 
 def _line_style(line):
@@ -35,7 +37,7 @@ def _line_style(line):
             "dash": line.get_linestyle(), "alpha": line.get_alpha()}
 
 
-def test_defaults_are_dotted_thin_and_75_percent(qtbot):
+def test_defaults_are_blue_solid_1_and_95_percent(qtbot):
     canvas = SpectrumCanvas()
     qtbot.addWidget(canvas)
     assert canvas.cursor_trace_style() == DEFAULT
@@ -49,11 +51,11 @@ def test_every_trace_uses_the_style(qtbot):
     assert len(lines) == 4                         # row + column for each map
     assert all(_line_style(line) == DEFAULT for line in lines)
 
-    canvas.set_cursor_trace_style(color="#cc0000", width=1.5, dash="-", alpha=0.4)
+    canvas.set_cursor_trace_style(color="#cc0000", width=1.5, dash=":", alpha=0.4)
     assert not cursor_lines(canvas)                # old traces are cleared
     canvas._on_mouse_move(Move(canvas._axes, PEAK_F2, PEAK_F1))
     styles = [_line_style(line) for line in cursor_lines(canvas)]
-    assert styles and all(s == {"color": "#cc0000", "width": 1.5, "dash": "-",
+    assert styles and all(s == {"color": "#cc0000", "width": 1.5, "dash": ":",
                                 "alpha": 0.4} for s in styles)
 
 
@@ -142,3 +144,29 @@ def test_main_window_applies_saves_and_restores_it(qtbot, tmp_path, monkeypatch)
     again = MainWindow()                               # next launch
     qtbot.addWidget(again)
     assert again._canvas.cursor_trace_style() == chosen
+
+
+def test_a_saved_copy_of_the_old_default_is_dropped(tmp_path, monkeypatch):
+    """0.9.35-0.9.37 saved the style shown whenever Preferences was OK'd, so
+    the old default sits in many settings files without ever being chosen."""
+    store = QSettings(str(tmp_path / "p.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_module, "_settings", lambda: store)
+    settings_module.save_display_prefs({"trace_style": dict(OLD_DEFAULT)})
+    assert "trace_style" not in settings_module.load_display_prefs()
+    settings_module.save_display_prefs(
+        {"trace_style": dict(OLD_DEFAULT, color="#000000", alpha=0.8)})
+    assert settings_module.load_display_prefs()["trace_style"]["alpha"] == 0.8
+
+
+def test_old_default_in_settings_starts_with_the_new_default(qtbot, tmp_path,
+                                                             monkeypatch):
+    from helspin.__main__ import MainWindow
+
+    ini = str(tmp_path / "settings.ini")
+    monkeypatch.setattr(settings_module, "_settings",
+                        lambda: QSettings(ini, QSettings.IniFormat))
+    monkeypatch.setattr("helspin.__main__.load_data_roots", lambda: [])
+    settings_module.save_display_prefs({"trace_style": dict(OLD_DEFAULT)})
+    window = MainWindow()
+    qtbot.addWidget(window)
+    assert window._canvas.cursor_trace_style() == DEFAULT

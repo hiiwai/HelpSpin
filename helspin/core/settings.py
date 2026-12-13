@@ -183,10 +183,26 @@ def load_display_prefs() -> dict:
     if marker:
         out["marker_style"] = marker
     # The 2D cursor-trace line (0.9.35): the same four fields as a marker.
+    # A saved style that is exactly the 0.9.35-0.9.37 default was never a
+    # choice -- pressing OK in Preferences saves whatever is shown -- so it
+    # is dropped and the current default applies (0.9.38).
     trace = _sanitize_marker_style(parsed.get("trace_style"))
-    if trace:
+    if trace and not _is_old_trace_default(trace):
         out["trace_style"] = trace
     return out
+
+
+OLD_TRACE_DEFAULT = {"color": "#000000", "width": 0.5, "dash": ":", "alpha": 0.75}
+
+
+def _is_old_trace_default(style: dict) -> bool:
+    try:
+        return (str(style.get("color", "")).lower() == OLD_TRACE_DEFAULT["color"]
+                and abs(float(style.get("width", -1)) - 0.5) < 1e-9
+                and style.get("dash") == ":"
+                and abs(float(style.get("alpha", -1)) - 0.75) < 1e-9)
+    except (TypeError, ValueError):
+        return False
 
 
 # The fields of a marker style and how to coerce each; anything else in a

@@ -13,8 +13,8 @@ CEST), so one program does both. Why it is no longer slow:
 * This module, scipy.optimize and the TRACT code are imported when the window
   is first opened, so HelSpin's start-up costs exactly what it did.
 
-Settings apply as soon as they are edited (spin boxes apply on Enter or when
-focus leaves them, not on every keystroke); there is no Analyse button.
+Choices apply as soon as they are made and number boxes on Enter; the Analyse
+button (back in 0.9.38) takes every box's text, typed or not, and recalculates.
 Plots have the same right-click menu as the CEST panel: Save image, Copy image
 and markers.
 """
@@ -29,6 +29,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFont, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -205,8 +206,11 @@ class TractPanel(QWidget):
         self.lbl_folder = QLabel("–")
         self.lbl_info = QLabel("–")
         self.lbl_vd = QLabel("–")
+        # Explicit short lines, no word wrap: a wrapped label in a form layout
+        # inside a scroll area was given too little height and cut off on
+        # macOS (0.9.36: "BF1" and the rest missing). Full paths in tooltips.
         for w in (self.lbl_folder, self.lbl_info, self.lbl_vd):
-            w.setWordWrap(True)
+            w.setWordWrap(False)
             w.setTextInteractionFlags(Qt.TextSelectableByMouse)
         fd.addRow("Folder", self.lbl_folder)
         fd.addRow("Info", self.lbl_info)
@@ -315,6 +319,19 @@ class TractPanel(QWidget):
         fm.addRow("Monte Carlo", self.sp_mc)
         fm.addRow("Sliding (ppm)", sw)
         lv.addWidget(g_mod)
+
+        # Analyse (back in 0.9.38; 0.9.36-0.9.37 relied on auto-apply alone).
+        # Choices still apply at once, but a number typed into a box is only
+        # taken on Enter or when the box loses focus -- and on macOS clicking
+        # a button or a plot does not take focus, so a typed value could sit
+        # unused. Analyse takes every box's text first, then recalculates.
+        self.btn_run = QPushButton("Analyse")
+        self.btn_run.setMinimumHeight(34)
+        self.btn_run.setShortcut(QKeySequence("Ctrl+R"))
+        self.btn_run.setToolTip("Recalculate with the settings as shown, including\n"
+                                "numbers typed but not yet confirmed (Ctrl+R / \u2318R)")
+        self.btn_run.clicked.connect(self.analyse_now)
+        lv.addWidget(self.btn_run)
 
         out = QHBoxLayout()
         self.btn_save = QPushButton("Save image…")
@@ -516,6 +533,15 @@ class TractPanel(QWidget):
         if self._path is not None:
             self._request("load")
 
+    def analyse_now(self) -> None:
+        """The Analyse button: take every box's text, then recalculate now."""
+        for box in self.findChildren(QAbstractSpinBox):
+            box.interpretText()          # emits valueChanged if the text changed
+        if self._path is None:
+            self.summary.setText(NO_DATA_HINT)
+            return
+        self._request("analyse")
+
     def _request(self, kind: str) -> None:
         """Run now, or after the job in flight. Requests coalesce: only the
         latest settings are ever analysed, so typing never queues a backlog."""
@@ -588,9 +614,11 @@ class TractPanel(QWidget):
             self._analysis = None
             self.result = None
             self._clear_views()
-            self.lbl_folder.setText(str(job.path))
+            self.lbl_folder.setText(dataset_name(job.path))
+            self.lbl_folder.setToolTip(str(job.path))
             self.lbl_info.setText("–")
             self.lbl_vd.setText("–")
+            self.lbl_vd.setToolTip("")
             self.summary.setText(f"Cannot load {dataset_name(job.path)}")
         else:
             self.summary.setText("Analysis failed – the plots show the previous result.")
@@ -606,12 +634,15 @@ class TractPanel(QWidget):
         widget.blockSignals(False)
 
     def _show_dataset(self, d) -> None:
-        self.lbl_folder.setText(str(d.folder))
-        self.lbl_info.setText(f"{d.pulprog}, TE {d.temperature:.1f} K, "
-                              f"BF1 {d.bf1:.2f} MHz, {d.fids.shape[0]} FIDs = "
-                              f"{d.n_pairs} pairs")
-        self.lbl_vd.setText(f"{d.vd_file}\n{d.n_pairs} delays, "
+        self.lbl_folder.setText(dataset_name(d.folder))
+        self.lbl_folder.setToolTip(str(d.folder))
+        self.lbl_info.setText(f"{d.pulprog}\nTE {d.temperature:.1f} K, "
+                              f"BF1 {d.bf1:.2f} MHz\n"
+                              f"{d.fids.shape[0]} FIDs = {d.n_pairs} pairs")
+        vd_name = Path(d.vd_file).name if d.vd_file is not None else "–"
+        self.lbl_vd.setText(f"{vd_name}\n{d.n_pairs} delays, "
                             f"{d.delays.min()*1e3:g}–{d.delays.max()*1e3:g} ms")
+        self.lbl_vd.setToolTip(str(d.vd_file))
         self._set_quietly(self.sp_grp, d.grpdly)
         self._set_quietly(self.sp_field, d.bf1)
         self.setWindowTitle(f"TRACT – {dataset_name(d.folder)}")

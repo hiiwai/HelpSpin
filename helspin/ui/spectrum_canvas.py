@@ -636,10 +636,11 @@ class SpectrumCanvas(QWidget):
     TRACE_HEIGHT_STEP = 1.5
     TRACE_HEIGHT_LIMITS = (0.02, 20.0)
     # How every cursor trace is drawn (0.9.35): ONE colour for all maps, set
-    # with width, line style and opacity in Preferences. Dotted, thin and
-    # slightly transparent by default, so a trace never hides a contour.
-    TRACE_STYLE_DEFAULT = {"color": "#000000", "width": 0.5, "dash": ":",
-                           "alpha": 0.75}
+    # with width, line style and opacity in Preferences. Default since
+    # 0.9.38 (requested): blue, solid, width 1.0, 95 % opacity. 0.9.35-0.9.37
+    # used black, dotted, 0.5, 75 % -- see settings.OLD_TRACE_DEFAULT.
+    TRACE_STYLE_DEFAULT = {"color": "#0072b2", "width": 1.0, "dash": "-",
+                           "alpha": 0.95}
 
     def __init__(self, reader=None, pool: QThreadPool | None = None, parent=None):
         super().__init__(parent)

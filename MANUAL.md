@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.37
+Version 0.9.38
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -213,9 +213,9 @@ clicking the ticked item again.
   Y scale): overlaid maps compare as you have scaled them, and the wheel
   changes the selected map's trace with its contours.
 - How traces look is set in **Preferences → 2D traces**: one colour for every
-  trace, width, style (dotted, dashed, solid, dash-dot) and opacity. Default:
-  black, dotted, 0.5, 75 % opacity, so a trace does not hide the contours.
-  Remembered between sessions, like the marker style.
+  trace, width, style (solid, dotted, dashed, dash-dot) and opacity. Default:
+  blue, solid, width 1.0, 95 % opacity. Remembered between sessions, like the
+  marker style.
   The tallest point in view reaches a quarter of the plot; **Trace height →
   Taller / Shorter / Reset** changes that.
 - Side by side, every panel shows its slice at the same position.
@@ -844,8 +844,10 @@ The window reads the raw `ser`, the `vdlist` (or `lists/vd/<VDLIST>` in
 TopSpin 5) and acqus, and works on its own thread: HelSpin stays usable while
 it reads and fits.
 
-- **Settings apply as soon as they change** (a number box applies on Enter or
-  when you leave it). A parameter set, field or S² change re-calculates τc
+- **Analyse** (bottom of the settings, Ctrl+R / ⌘R) recalculates with the
+  settings as shown, including a number typed but not yet confirmed. Choices
+  (parameter set, mode, size, automatic p0) also apply at once, and a number
+  box applies on Enter. A parameter set, field or S² change re-calculates τc
   only and is immediate; processing and integration changes re-fit.
 - **Reload** reads ser and the vd list again — e.g. while the experiment is
   still acquiring (an incomplete last FID is ignored, with a note).
