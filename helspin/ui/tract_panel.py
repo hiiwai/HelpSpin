@@ -66,6 +66,11 @@ from .cest_panel import IMAGE_DPI, IMAGE_FILTERS, IMAGE_SUFFIXES, _Plot
 from .dataset_model import MIME_DATASET
 from .figure_export import copy_figure_to_clipboard, save_figure
 
+NO_DATA_HINT = (
+    "No TRACT experiment loaded. Select a TRACT (tractf3gpphwg) spectrum on the "
+    "plot and press TRACT\u2026 on the toolbar, or use Open\u2026 here, or drag "
+    "an experiment in from the explorer."
+)
 RED, BLUE = "C3", "C0"           # 1st / 2nd FID of each pair, as in tract_gui
 DEBOUNCE_MS = 120
 PLOT_DPI = 100
@@ -379,8 +384,7 @@ class TractPanel(QWidget):
                            3: (self.sliding_plot,)}
         self.tabs.currentChanged.connect(self._draw_stale)
 
-        self.summary = QLabel("Open a TRACT experiment (File → TRACT… in HelSpin, "
-                              "Open… here, or drag one in from the explorer).")
+        self.summary = QLabel(NO_DATA_HINT)
         self.summary.setWordWrap(True)
         bold = self.summary.font()
         bold.setBold(True)

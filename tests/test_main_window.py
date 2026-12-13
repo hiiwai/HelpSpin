@@ -191,6 +191,7 @@ def test_toolbar_has_the_expected_actions(qtbot):
     assert any("Clear" in t for t in labels)
     assert any("Preferences" in t for t in labels)
     assert any("About" in t for t in labels)
+    assert "CEST\u2026" in labels and "TRACT\u2026" in labels     # 0.9.37
     assert "Quit" not in labels
     quit_bar = window.findChild(QToolBar, "QuitToolBar")
     assert [a.text() for a in quit_bar.actions()] == ["Quit"]

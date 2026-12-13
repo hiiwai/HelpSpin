@@ -1,4 +1,11 @@
-"""File -> TRACT…: enabled only for TRACT data, opens one reusable window.
+"""TRACT…: a toolbar button beside CEST… shown only for TRACT data, plus
+File -> TRACT…, opening one reusable window.
+
+0.9.36 had only the File menu item and it was not found ("I do not see the
+tract button at all"). Since 0.9.37 the toolbar button appears while the
+spectrum selected on the plot is a TRACT experiment ("tract button only for
+tract data"); the File menu item is enabled for that, or for one TRACT
+experiment selected in the explorer (raw data without pdata).
 
 Also pins the cost to HelSpin: the TRACT window, its analysis code and
 scipy.optimize are NOT imported at start-up -- only when the window opens.
@@ -60,16 +67,68 @@ def test_tract_is_in_the_file_menu_after_cest(window):
     assert texts.index("&TRACT…") == texts.index("&CEST…") + 1
 
 
-def test_disabled_without_tract_data(window):
-    window._sync_tract_action()
-    assert not window._tract_action.isEnabled()
-    assert "Select a TRACT" in window._tract_action.statusTip()
+def _main_toolbar_labels(window):
+    from PySide6.QtWidgets import QToolBar
+
+    main = window.findChild(QToolBar, "MainToolBar")
+    return [a.text() for a in main.actions() if a.text()]
 
 
-def test_enabled_only_when_the_selected_trace_is_tract(window, tmp_path):
+def test_tract_button_sits_beside_cest_and_is_hidden_without_data(window):
+    labels = _main_toolbar_labels(window)
+    assert labels.index("TRACT\u2026") == labels.index("CEST\u2026") + 1
+    assert not window._tract_toolbar_action.isVisible()
+    assert "tractf3gpphwg" in window._tract_toolbar_action.toolTip()
+
+
+def test_tract_button_shows_only_while_a_tract_spectrum_is_selected(window, tmp_path):
+    """Requested: "tract button only for tract data"."""
     tract = make_tract(tmp_path / "s" / "3")["folder"]
     hsqc = tmp_path / "s" / "4"
     hsqc.mkdir()
+    button = window._tract_toolbar_action
+    i_tract = _plot(window, tract, "tractf3gpphwg")
+    assert button.isVisible()                  # the first drop is selected
+    i_hsqc = _plot(window, hsqc, "hsqcetfpf3gpsi")
+    window._spectrum_list.selectionChanged.emit(i_hsqc)     # picked in the list
+    assert window._canvas.selected_index() == i_hsqc
+    assert not button.isVisible()
+    window._spectrum_list.selectionChanged.emit(i_tract)
+    assert button.isVisible()
+    window._canvas.remove_trace(tract)
+    assert not button.isVisible()
+    window._clear_canvas()
+    assert not button.isVisible()
+
+
+def test_tract_button_follows_undo(window, tmp_path):
+    tract = make_tract(tmp_path / "s" / "3")["folder"]
+    _plot(window, tract, "tractf3gpphwg")
+    assert window._tract_toolbar_action.isVisible()
+    window._clear_canvas()
+    assert not window._tract_toolbar_action.isVisible()
+    window._undo()
+    assert window._tract_toolbar_action.isVisible()
+
+
+def test_tract_button_check_reads_nothing_from_disk(window, tmp_path, monkeypatch):
+    reads = []
+    monkeypatch.setattr(window, "_pulse_program_of",
+                        lambda path: reads.append(path) or "")
+    tract = make_tract(tmp_path / "s" / "3")["folder"]
+    index = _plot(window, tract, "tractf3gpphwg")
+    for _ in range(20):
+        window._spectrum_list.selectionChanged.emit(index)
+        window._canvas.viewChanged.emit()
+    assert reads == [] and window._tract_toolbar_action.isVisible()
+
+
+def test_file_menu_item_is_enabled_only_for_tract_data(window, tmp_path):
+    tract = make_tract(tmp_path / "s" / "3")["folder"]
+    hsqc = tmp_path / "s" / "4"
+    hsqc.mkdir()
+    window._sync_tract_action()
+    assert not window._tract_action.isEnabled()
     i_tract = _plot(window, tract, "tractf3gpphwg")
     i_hsqc = _plot(window, hsqc, "hsqcetfpf3gpsi")
     window._canvas.select_trace(i_hsqc)
@@ -79,24 +138,28 @@ def test_enabled_only_when_the_selected_trace_is_tract(window, tmp_path):
     window._sync_tract_action()
     assert window._tract_action.isEnabled()
     assert window._tract_target() == tract
-    window._canvas.select_trace(None)
-    window._sync_tract_action()
-    assert not window._tract_action.isEnabled()
 
 
 def test_menu_opening_rechecks_the_selection(window, tmp_path):
     tract = make_tract(tmp_path / "s" / "3")["folder"]
     window._canvas.select_trace(_plot(window, tract, "tractf3gpphwg"))
-    file_menu = window.menuBar().actions()[0].menu()
     window._tract_action.setEnabled(False)
-    file_menu.aboutToShow.emit()
+    window.menuBar().actions()[0].menu().aboutToShow.emit()
     assert window._tract_action.isEnabled()
 
 
-def test_trace_without_a_stored_program_is_checked_in_acqus(window, tmp_path):
+def test_trace_without_a_stored_program_is_checked_in_acqus_once(window, tmp_path,
+                                                                 monkeypatch):
     tract = make_tract(tmp_path / "s" / "3", pulprog="tractf3gpphwg.iw")["folder"]
+    reads = []
+    real = window._pulse_program_of
+    monkeypatch.setattr(window, "_pulse_program_of",
+                        lambda path: reads.append(path) or real(path))
     window._canvas.select_trace(_plot(window, tract, ""))      # e.g. an old session
     assert window._tract_target() == tract
+    window._sync_tract_button()
+    assert window._tract_toolbar_action.isVisible()
+    assert len(reads) == 1                                     # cached per path
 
 
 def test_a_difference_trace_is_never_a_target(window, tmp_path):
@@ -105,6 +168,8 @@ def test_a_difference_trace_is_never_a_target(window, tmp_path):
     window._canvas._traces[index].is_difference = True
     window._canvas.select_trace(index)
     assert window._tract_target() is None
+    window._sync_tract_button()
+    assert not window._tract_toolbar_action.isVisible()
 
 
 class _Node:
@@ -158,7 +223,7 @@ def test_menu_check_never_touches_disk_for_a_multi_selection(window, tmp_path,
 def test_show_tract_loads_the_selection_and_reuses_the_window(qtbot, window, tmp_path):
     tract = make_tract(tmp_path / "s" / "3")["folder"]
     window._canvas.select_trace(_plot(window, tract, "tractf3gpphwg"))
-    window._show_tract()
+    window._tract_toolbar_action.trigger()
     panel = window._tract_panel
     assert panel.parent() is window and panel.isWindow()
     qtbot.waitUntil(lambda: not panel.busy, timeout=20000)

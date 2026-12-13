@@ -46,7 +46,8 @@ def wait(qtbot, panel, timeout=20000):
 
 def test_builds_without_data(panel):
     assert panel.tabs.count() == 5
-    assert "Open a TRACT experiment" in panel.summary.text()
+    assert "No TRACT experiment loaded" in panel.summary.text()
+    assert "TRACT\u2026 on the toolbar" in panel.summary.text()
     assert panel.result is None and not panel.busy
     panel._changed()                         # no experiment: nothing is queued
     assert not panel._debounce.isActive()

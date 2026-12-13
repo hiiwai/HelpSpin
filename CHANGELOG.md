@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.37 - 2026-12-13 (test build -- not published until confirmed)
+
+### Fixed: no TRACT button
+
+Reported on 0.9.36: "I do not see the tract button at all" -- it was only an
+item in the File menu.
+
+- A **TRACT…** button now appears on the toolbar, next to CEST…, while the
+  spectrum selected on the plot is a TRACT experiment, and is not shown for any
+  other spectrum ("tract button only for tract data"). Selecting another
+  spectrum, removing it, Clear and undo update it at once; deciding costs no
+  disk access.
+- File -> TRACT… stays, enabled for the same selection or for one TRACT
+  experiment selected in the explorer (raw TRACT data without pdata).
+- The empty TRACT window says what to select.
+
+1817 tests (3 new).
+
 ## 0.9.36 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Added: TRACT window -- rotational correlation time, without a second program

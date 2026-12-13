@@ -1121,6 +1121,13 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   A physics-only result marks just the decay and sliding plots stale.
   `_TractPlot` fixes the base DPI at 100 (a high rc figure.dpi made the text
   huge; Qt does the HiDPI scaling).
+- **Toolbar TRACT… is shown only while the plot's selected spectrum is TRACT**
+  (0.9.37, "tract button only for tract data"; 0.9.36 had the File menu item
+  only and it was not found). `_sync_tract_button` runs on tracesChanged,
+  viewChanged, historyChanged and the list's selectionChanged -- so it must
+  stay free of disk access: pulse_program comes from the drop payload; an old
+  session's trace without one costs one acqus read, cached in
+  `_program_cache`. Pinned by `test_tract_button_check_reads_nothing_from_disk`.
 - **Menu check is cheap**: `_sync_tract_action` runs on every File menu open.
   Canvas selection first (pulse_program from the drop payload; acqus only if
   it is empty), then a SINGLE explorer selection -- counted without touching

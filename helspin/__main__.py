@@ -70,6 +70,12 @@ from .ui.toolbar_layout import CheckedLabelFix, ToolbarFitter, build_quit_toolba
 APP_TITLE = "HelSpin"
 
 
+TRACT_TIP = (
+    "Rotational correlation time of the selected TRACT (tractf3gpphwg)\n"
+    "experiment, in its own window."
+)
+
+
 def app_icon() -> QIcon:
     """The window / taskbar icon, or an empty QIcon if it is missing.
 
@@ -260,6 +266,14 @@ class MainWindow(QMainWindow):
         self._palette_name = ""
         self._restore_display_prefs()
         self._sync_spectrum_list()
+        # TRACT… on the toolbar follows the plot's selection (added, removed,
+        # picked in the list, undo, session restore).
+        self._program_cache: dict = {}
+        self._canvas.tracesChanged.connect(self._sync_tract_button)
+        self._canvas.viewChanged.connect(self._sync_tract_button)
+        self._canvas.historyChanged.connect(self._sync_tract_button)
+        self._spectrum_list.selectionChanged.connect(self._sync_tract_button)
+        self._sync_tract_button()
 
         if not self._browser.data_roots():
             self.statusBar().showMessage(
@@ -353,6 +367,13 @@ class MainWindow(QMainWindow):
             "Opens its own window: both reduce a pseudo-2D series to one\n"
             "number per row, which the ppm canvas cannot express."
         )
+        # TRACT beside CEST (0.9.37; 0.9.36 had only File -> TRACT…, which
+        # was not found). Shown ONLY while the spectrum selected on the plot
+        # is a TRACT experiment -- requested: "tract button only for tract
+        # data". _sync_tract_button decides, from data already in memory.
+        self._tract_toolbar_action = toolbar.addAction("TRACT\u2026", self._show_tract)
+        self._tract_toolbar_action.setToolTip(TRACT_TIP)
+        self._tract_toolbar_action.setVisible(False)
         toolbar.addSeparator()
         toolbar.addAction("Preferences\u2026", self._preferences)
         toolbar.addSeparator()
@@ -394,12 +415,12 @@ class MainWindow(QMainWindow):
         file_menu.addAction("&Clear Canvas", self._clear_canvas)
         file_menu.addSeparator()
         file_menu.addAction("&CEST…", self._show_cest)
-        # TRACT opens its own window like CEST, but only for a TRACT
-        # experiment: the spectrum selected on the plot (or, when that is not
-        # one, a single experiment selected in the explorer -- unprocessed
-        # TRACT data has no pdata to plot). Checked each time the menu opens:
-        # one acqus read at most, and nothing at all while browsing.
+        # Enabled only for TRACT data, like the toolbar button, but also for a
+        # single TRACT experiment selected in the explorer -- unprocessed
+        # TRACT data has no pdata to plot. Checked when the menu opens: one
+        # acqus read at most, nothing while browsing.
         self._tract_action = file_menu.addAction("&TRACT…", self._show_tract)
+        self._tract_action.setToolTip(TRACT_TIP)
         file_menu.aboutToShow.connect(self._sync_tract_action)
         self._sync_tract_action()
         file_menu.addAction("&Preferences…", self._preferences)
@@ -505,17 +526,9 @@ class MainWindow(QMainWindow):
         """
         from .domain.tract import is_tract_program
 
-        try:
-            index = self._canvas.selected_index()
-            traces = self._canvas.traces
-            if index is not None and 0 <= index < len(traces):
-                trace = traces[index]
-                if not trace.is_difference and trace.path is not None:
-                    program = trace.pulse_program or self._pulse_program_of(trace.path)
-                    if is_tract_program(program):
-                        return Path(trace.path)
-        except Exception:
-            pass
+        on_plot = self._selected_tract_trace()
+        if on_plot is not None:
+            return on_plot
         single = self._single_selected_dataset()
         if single is not None and is_tract_program(self._pulse_program_of(single)):
             return single
@@ -543,15 +556,39 @@ class MainWindow(QMainWindow):
             return None
         return Path(paths[0]) if paths else None
 
+    def _selected_tract_trace(self):
+        """Path of the spectrum selected on the plot if it is TRACT, else None.
+
+        Runs on every selection change and view change, so it reads nothing
+        from disk for a trace that knows its pulse program (every drop does);
+        only an old session's trace without one costs one acqus read, once.
+        """
+        from .domain.tract import is_tract_program
+
+        try:
+            index = self._canvas.selected_index()
+            traces = self._canvas.traces
+            if index is None or not 0 <= index < len(traces):
+                return None
+            trace = traces[index]
+            if trace.is_difference or trace.path is None:
+                return None
+            program = trace.pulse_program
+            if not program:
+                key = str(trace.path)
+                cache = getattr(self, "_program_cache", {})
+                if key not in cache:
+                    cache[key] = self._pulse_program_of(trace.path)
+                program = cache[key]
+            return Path(trace.path) if is_tract_program(program) else None
+        except Exception:
+            return None
+
+    def _sync_tract_button(self, *_args) -> None:
+        self._tract_toolbar_action.setVisible(self._selected_tract_trace() is not None)
+
     def _sync_tract_action(self) -> None:
-        target = self._tract_target()
-        self._tract_action.setEnabled(target is not None)
-        tip = ("Rotational correlation time (TRACT) of the selected experiment"
-               if target is not None else
-               "Select a TRACT (tractf3gpphwg) spectrum on the plot, or one TRACT "
-               "experiment in the explorer")
-        self._tract_action.setStatusTip(tip)
-        self._tract_action.setToolTip(tip)
+        self._tract_action.setEnabled(self._tract_target() is not None)
 
     def _show_tract(self) -> None:
         """Open the TRACT window (reused, like CEST) and load the selection.

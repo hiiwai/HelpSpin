@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.36
+Version 0.9.37
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -832,12 +832,13 @@ relax at different rates, η = (R_fast − R_slow)/2, and η gives τc. It is th
 standalone TRACT tool (tract_core.py / tract_gui.py) built into HelSpin, with
 the same settings and the same numbers.
 
-The menu item is active when the spectrum **selected on the plot** was
-recorded with a TRACT pulse program (any name containing "tract"). If it is
-not, a single TRACT experiment selected in the explorer is used — so raw TRACT
-data that was never processed (no pdata to plot) can be analysed too. In the
-window, **Open…** chooses an experiment, and experiments can be dragged in
-from the explorer.
+A **TRACT…** button appears on the toolbar, next to CEST…, while the spectrum
+**selected on the plot** was recorded with a TRACT pulse program (any name
+containing "tract"); for other spectra it is not shown. **File → TRACT…** does
+the same, and is also active for a single TRACT experiment selected in the
+explorer — so raw TRACT data that was never processed (no pdata to plot) can be
+analysed too. In the window, **Open…** chooses an experiment, and experiments
+can be dragged in from the explorer.
 
 The window reads the raw `ser`, the `vdlist` (or `lists/vd/<VDLIST>` in
 TopSpin 5) and acqus, and works on its own thread: HelSpin stays usable while
