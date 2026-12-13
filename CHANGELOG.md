@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.9.33 - 2026-12-13 (test build -- not published until confirmed)
+
+### Added: every processed data set (procno) in the explorer
+
+Reported: "different processing data is not shown here". The explorer
+listed experiments only, and every drop read `pdata/1`, so a second
+processing of the same FID could not be opened at all.
+
+- Experiments now open (arrow, or double-click) onto their procnos:
+  `pdata/1`, `pdata/2`, ... with their shape (1D/2D) and, on hover, their
+  title. Each is dragged onto the plot on its own, so different processings,
+  F2/F1 projections, rows/columns stored in another procno, or the
+  off-resonance and difference spectra of an STD can be overlaid.
+- A procno other than 1 is named `sample/expno/procno` on the plot and in
+  sessions; `pdata/1` is the same spectrum as the experiment row (dropping
+  both adds it once) and keeps its `sample/expno` name, so plots and sessions
+  from earlier versions are unchanged.
+- Procnos without a 1r/2rr, or with a 3D spectrum, are greyed with the reason
+  in the tooltip and the status bar.
+- Procnos are read only when an experiment is opened: browsing, start-up and
+  the background index cost exactly what they did. Right-click an opened
+  experiment -> **Refresh** (or Refresh All) lists new procnos after
+  processing in TopSpin.
+- Refresh All re-reads a reprocessed procno on the plot, like any spectrum.
+- The CEST panel accepts a dragged procno (reads that procno's 2rr).
+- `helspin --check SAMPLE/EXPNO` lists the experiment's procnos.
+
+### Fixed: an experiment whose pdata/1 is empty could not be dropped
+
+The explorer offered it (it checks every procno), but the drop read
+`pdata/1` and failed -- e.g. an STD with its spectra in pdata/2..4. Dropping
+the experiment now loads the first procno that holds a spectrum.
+
+### Fixed: shape and ppm axis of procnos that differ from the experiment
+
+A procno's 1D/2D shape now comes from its own files: a 1D projection kept in
+a 2D experiment was read as 2D and failed. A column / F1 projection (15N,
+13C) is calibrated from its own procs -- nmrglue's acqus-based calibration
+would have put it on the 1H scale. Ordinary 1D, 2D and pseudo-2D spectra are
+calibrated exactly as before.
+
+1697 tests (37 new).
+
 ## 0.9.32 - 2026-12-09 (test build -- not published until confirmed)
 
 ### Added: Subtract and Add for 2D maps

@@ -5,8 +5,10 @@ root, sample, expno), which do not map one-to-one onto directories. Structural
 detection from domain.paths drives this model instead of path depth.
 
 The real Bruker hierarchy is root/data/<user>/nmr/<sample>/<expno>/pdata/<procno>
--- seven levels, five of which are plumbing. This model shows two: data root,
-then sample, then expno.
+-- seven levels, five of which are plumbing. This model shows data root, then
+sample, then expno, and -- once an experiment is opened -- its procnos
+(0.9.33): one row per pdata/<n>, each draggable on its own. Procnos are listed
+only on that expand, so browsing costs what it did before.
 
 Where the data comes from
 -------------------------
@@ -54,7 +56,7 @@ from PySide6.QtGui import QBrush, QColor
 
 from ..core import dataset_index as index_store
 from ..domain.acquisition import aq_seconds, as_ms_text, t1max_of
-from ..domain.paths import expnos_with_data
+from ..domain.paths import dataset_path, expnos_with_data, split_procno
 from ..domain.ports import DataRoot, DatasetInfo
 from ..domain.project import Dimensionality
 from ..infrastructure.nmrglue_reader import NmrglueReader
@@ -79,6 +81,11 @@ class NodeKind(Enum):
     DATA_ROOT = auto()
     SAMPLE = auto()
     EXPNO = auto()
+    PROCNO = auto()     # one pdata/<n> of an experiment (0.9.33)
+
+
+# Rows that can be dragged onto a plot.
+DATASET_KINDS = (NodeKind.EXPNO, NodeKind.PROCNO)
 
 
 @dataclass(eq=False)
@@ -101,7 +108,7 @@ class Node:
     children: list[Node] | None = None   # None = not yet fetched
     data_root: DataRoot | None = None      # set on DATA_ROOT nodes
     info: DatasetInfo | None = None        # set on EXPNO nodes once probed
-    entry: object | None = None            # SampleEntry / ExpnoEntry from the index
+    entry: object | None = None            # SampleEntry / ExpnoEntry / ProcnoEntry
     probe_pending: bool = False            # EXPNO row shown, metadata not read yet
     probe_in_flight: bool = False          # a metadata read is already queued
     fetch_in_flight: bool = False          # async child scan scheduled, not back yet
@@ -202,9 +209,37 @@ def _dataset_label(node: Node) -> str:
     A bare expno number is meaningless in a plot legend -- "1" does not say
     which sample it came from, and every sample has an expno 1. Qualifying it
     with the parent sample name is what makes an overlay readable.
+
+    A procno row is "<sample>/<expno>/<procno>" -- except procno 1, which IS
+    what the experiment row loads and keeps its "<sample>/<expno>" name.
     """
+    if node.kind is NodeKind.PROCNO and node.parent is not None:
+        base = _dataset_label(node.parent)
+        number = _procno_number(node)
+        return base if number == 1 else f"{base}/{number}"
     sample = node.parent.display_name if node.parent is not None else ""
     return f"{sample}/{node.display_name}" if sample else node.display_name
+
+
+def _procno_number(node: Node) -> int:
+    try:
+        return int(node.path.name)
+    except ValueError:
+        return 0
+
+
+def payload_path(node: Node) -> Path:
+    """The path a dragged row is loaded and identified by.
+
+    Procno 1 is the experiment's own path, so the experiment row and its
+    "pdata/1" row are the same spectrum (dropping both adds it once), and
+    plots and sessions from before 0.9.33 keep meaning the same data. Any
+    other procno is its directory, .../<expno>/pdata/<n>.
+    """
+    if (getattr(node, "kind", None) is NodeKind.PROCNO
+            and node.parent is not None):
+        return dataset_path(node.parent.path, _procno_number(node))
+    return Path(node.path)
 
 
 def _owning_root(node: Node) -> DataRoot | None:
@@ -391,7 +426,7 @@ class DatasetTreeModel(QAbstractItemModel):
         QFileSystemWatcher-style watching is unreliable over the SMB/NFS
         shares Bruker data commonly lives on.
         """
-        if node.kind is NodeKind.EXPNO:
+        if node.kind in DATASET_KINDS:
             return None
         if node.kind is NodeKind.DATA_ROOT:
             # A refresh is the user saying the cache is out of date, so it is
@@ -480,7 +515,7 @@ class DatasetTreeModel(QAbstractItemModel):
         if not parent.isValid():
             return len(self._roots)
         node: Node = parent.internalPointer()
-        if node is None or node.kind is NodeKind.EXPNO:
+        if node is None or node.kind is NodeKind.PROCNO:
             return 0
         return len(node.children) if node.children is not None else 0
 
@@ -499,10 +534,17 @@ class DatasetTreeModel(QAbstractItemModel):
         if not parent.isValid():
             return bool(self._roots)
         node: Node = parent.internalPointer()
-        if node is None or node.kind is NodeKind.EXPNO:
+        if node is None or node.kind is NodeKind.PROCNO:
             return False
         if node.is_fetched:
             return len(node.children) > 0
+        if node.kind is NodeKind.EXPNO:
+            # Its procnos are listed on expand, never before: a listing per
+            # experiment while browsing is exactly the cost the index exists
+            # to avoid. A failed row stays openable -- a failed drop is often
+            # the reason to look at the other procnos.
+            entry = node.entry
+            return entry is None or bool(getattr(entry, "has_pdata", True))
         return not node.failed   # assume expandable until proven otherwise
 
     def set_fetch_scheduler(self, scheduler) -> None:
@@ -529,7 +571,7 @@ class DatasetTreeModel(QAbstractItemModel):
         if not parent.isValid():
             return False
         node: Node = parent.internalPointer()
-        if node is None or node.kind is NodeKind.EXPNO:
+        if node is None or node.kind is NodeKind.PROCNO:
             return False
         return not node.is_fetched and not node.fetch_in_flight
 
@@ -767,6 +809,57 @@ class DatasetTreeModel(QAbstractItemModel):
             node.child_map = None
         return fresh
 
+    def procno_nodes_for(self, expno_node: Node, entries: list) -> list[Node]:
+        """Procno rows for one experiment, from list_procnos(). No I/O."""
+        return [
+            Node(
+                kind=NodeKind.PROCNO,
+                path=Path(expno_node.path) / "pdata" / entry.name,
+                display_name=f"pdata/{entry.name}",
+                parent=expno_node,
+                entry=entry,
+            )
+            for entry in entries
+        ]
+
+    def merge_procnos(self, expno_node: Node, entries: list) -> list[Node]:
+        """Reconcile an opened experiment's procno rows with a fresh listing.
+
+        Rows keep their identity (selection survives), vanished procnos are
+        removed and new ones appended. A row's failure mark is dropped when
+        the listing now finds a spectrum there. GUI THREAD.
+        """
+        if expno_node.children is None:
+            self.applyChildren(expno_node, self.procno_nodes_for(expno_node, entries))
+            return list(expno_node.children or [])
+        parent_index = self._index_for(expno_node)
+        wanted = {e.name: e for e in entries}
+        for row in range(len(expno_node.children) - 1, -1, -1):
+            child = expno_node.children[row]
+            if child.path.name not in wanted:
+                self.beginRemoveRows(parent_index, row, row)
+                del expno_node.children[row]
+                self.endRemoveRows()
+        expno_node.child_map = None
+        existing = set()
+        for child in expno_node.children:
+            existing.add(child.path.name)
+            entry = wanted[child.path.name]
+            child.entry = entry
+            if entry.has_processed:
+                self.clear_failure(child)
+        fresh = self.procno_nodes_for(
+            expno_node, [e for e in entries if e.name not in existing]
+        )
+        if fresh:
+            start = len(expno_node.children)
+            self.beginInsertRows(parent_index, start, start + len(fresh) - 1)
+            expno_node.children.extend(fresh)
+            self.endInsertRows()
+            expno_node.child_map = None
+        self.repaint_rows(expno_node)
+        return fresh
+
     def clear_failure(self, node: Node) -> None:
         """A later success read this node: drop its failure mark (and show
         that). Every place that marks a failure has a success that calls
@@ -878,6 +971,9 @@ class DatasetTreeModel(QAbstractItemModel):
             return self._scan_data_root(node)
         if node.kind is NodeKind.SAMPLE:
             return self._scan_sample(node)
+        if node.kind is NodeKind.EXPNO:
+            entries, _error = index_store.list_procnos(node.path)
+            return self.procno_nodes_for(node, entries)
         return []
 
     def _scan_data_root(self, node: Node) -> list[Node]:
@@ -1038,11 +1134,18 @@ class DatasetTreeModel(QAbstractItemModel):
         was the reported symptom rather than any error.
         """
         wanted = Path(path)
+        expno_path, _procno = split_procno(wanted)
         for root in self._roots:
-            sample = self.child_node(root, str(wanted.parent))
+            sample = self.child_node(root, str(expno_path.parent))
             if sample is None or not sample.is_fetched:
                 continue
-            row = self.child_node(sample, str(wanted))
+            row = self.child_node(sample, str(expno_path))
+            if row is not None and expno_path != wanted:
+                # A procno other than 1 failed: mark ITS row (when the
+                # experiment is open), never the experiment's -- procno 1
+                # and the others may be perfectly loadable.
+                row = (self.child_node(row, str(wanted))
+                       if row.is_fetched else None)
             if row is None:
                 continue
             row.failed = True
@@ -1132,12 +1235,14 @@ class DatasetTreeModel(QAbstractItemModel):
                         "not shown. Add a more specific folder as a data root.")
             if node.kind is NodeKind.EXPNO and not node.loadable:
                 return node.load_note()
+            if node.kind is NodeKind.PROCNO:
+                return self._procno_tooltip(node)
 
         if (role == Qt.TextAlignmentRole and node.kind is NodeKind.EXPNO
                 and col in (COL_AQ, COL_T1MAX)):
             return int(Qt.AlignRight | Qt.AlignVCenter)
 
-        if role == Qt.ForegroundRole and node.kind is NodeKind.EXPNO:
+        if role == Qt.ForegroundRole and node.kind in DATASET_KINDS:
             if node.failed or not node.loadable:
                 # Dimmed rather than hidden: an experiment that exists but has
                 # not been processed is information, and silently omitting it
@@ -1146,6 +1251,14 @@ class DatasetTreeModel(QAbstractItemModel):
             return None
 
         if role != Qt.DisplayRole:
+            return None
+
+        if node.kind is NodeKind.PROCNO:
+            if col == COL_NAME:
+                return node.display_name
+            if col == COL_DIM:
+                dim = node.dimensionality()
+                return f"{dim}D" if dim else None
             return None
 
         if node.kind is not NodeKind.EXPNO:
@@ -1184,6 +1297,16 @@ class DatasetTreeModel(QAbstractItemModel):
             return as_ms_text(getattr(node.entry, "t1max", 0.0))
         return None
 
+    @staticmethod
+    def _procno_tooltip(node: Node) -> str:
+        """What a procno row is: its reason when dimmed, else its title."""
+        if not node.loadable:
+            return node.load_note() or "No processed spectrum here."
+        entry = node.entry
+        title = getattr(entry, "title", "") if entry is not None else ""
+        text = f"{_dataset_label(node)}  (pdata/{node.path.name})"
+        return f"{text}\n{title}" if title else text
+
     def headerData(self, section: int, orientation, role: int = Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
             return COLUMNS[section]
@@ -1199,7 +1322,7 @@ class DatasetTreeModel(QAbstractItemModel):
         if not index.isValid():
             return base
         node: Node = index.internalPointer()
-        if node is not None and node.kind is NodeKind.EXPNO:
+        if node is not None and node.kind in DATASET_KINDS:
             return base | Qt.ItemIsDragEnabled
         return base
 
@@ -1236,29 +1359,40 @@ class DatasetTreeModel(QAbstractItemModel):
         `dimensionality` is 0 when nothing has established it yet; the canvas
         resolves that at load time instead of refusing the drop.
         """
-        seen_rows = set()
+        seen_paths = set()
         payload = []
         for index in indexes:
             if index.column() != 0:
                 continue
             node: Node = index.internalPointer()
-            if node is None or node.kind is not NodeKind.EXPNO:
+            if node is None or node.kind not in DATASET_KINDS:
                 continue
-            if id(node) in seen_rows:
+            path = payload_path(node)
+            if path in seen_paths:
+                # Same spectrum twice (an experiment row and its pdata/1
+                # row): queued twice, it would be read and drawn twice.
                 continue
-            seen_rows.add(id(node))
+            seen_paths.add(path)
+            # A procno row reports its experiment's metadata -- the pulse
+            # programme is what the plot shows next to the name -- and its
+            # OWN dimensionality: a 1D projection of a 2D is 1D.
+            experiment = (node.parent if node.kind is NodeKind.PROCNO
+                          and node.parent is not None else node)
+            sample = experiment.parent
             payload.append(
                 {
-                    "path": str(node.path),
+                    "path": str(path),
                     "dimensionality": node.dimensionality(),
                     # A bare expno ("1", "30") is useless in a legend -- it
                     # does not say WHICH sample. Qualify it with the parent
                     # sample name, which is what the user recognises.
                     "label": _dataset_label(node),
-                    "sample": node.parent.display_name if node.parent else "",
-                    "expno": node.display_name,
-                    "pulse_program": node.meta_pulprog(),
-                    "nucleus": node.meta_nucleus(),
+                    "sample": sample.display_name if sample else "",
+                    "expno": experiment.display_name,
+                    "procno": (_procno_number(node)
+                               if node.kind is NodeKind.PROCNO else 1),
+                    "pulse_program": experiment.meta_pulprog(),
+                    "nucleus": experiment.meta_nucleus(),
                 }
             )
         mime = QMimeData()
@@ -1491,6 +1625,33 @@ class _DetailTask(QRunnable):
             self.signals.failed.emit(self, self.node, str(exc))
             return
         self.signals.done.emit(self, self.node, expnos)
+
+
+class _ProcnoSignals(QObject):
+    done = Signal(object, object, list, str)   # task, expno node, entries, error
+
+
+class _ProcnoTask(QRunnable):
+    """Lists one opened experiment's procnos (pdata/<n>): one listing of
+    pdata plus one per procno. Runs only when the user expands an experiment
+    or refreshes an opened one."""
+
+    def __init__(self, node: Node, token: CancelToken):
+        super().__init__()
+        self.setAutoDelete(False)       # Python owns it; see _DetailTask
+        self.node = node
+        self._token = token
+        self.signals = _ProcnoSignals()
+
+    def run(self) -> None:
+        if self._token.stopped:
+            self.signals.done.emit(self, self.node, [], "")
+            return
+        try:
+            entries, error = index_store.list_procnos(self.node.path)
+        except Exception as exc:      # noqa: BLE001 -- reported, never raised
+            entries, error = [], str(exc)
+        self.signals.done.emit(self, self.node, entries, error)
 
 
 class _VerifySignals(QObject):
@@ -1748,6 +1909,7 @@ class DatasetPopulator(QObject):
     """
 
     probeError = Signal(str, str)          # path, message
+    procnoProblem = Signal(str, str)       # expno path, why its procnos are unknown
     populated = Signal(object)             # node whose children were applied
     indexProgress = Signal(str, int, int)  # root path, done, total
     discovering = Signal(str, int)         # root path, samples found so far
@@ -1791,6 +1953,7 @@ class DatasetPopulator(QObject):
         self._bg_done = 0
         self._stale_checked: set = set()
         self._refreshing: set = set()
+        self._listing_procnos: set = set()   # id(expno node) being listed
         self._found: dict = {}
         # A result that arrives after this populator has been shut down must
         # be dropped, not applied: applying it would call createIndex() and
@@ -1894,6 +2057,8 @@ class DatasetPopulator(QObject):
             self._populate_root(node)
         elif node.kind is NodeKind.SAMPLE:
             self._populate_sample(node)
+        elif node.kind is NodeKind.EXPNO:
+            self._list_procnos(node)
         else:
             self._model.applyChildren(node, [])
 
@@ -1922,6 +2087,44 @@ class DatasetPopulator(QObject):
             # data. (Before 0.9.28 a refresh listed the sample, then the disk
             # check listed it all again.)
             self.verify_sample(node, force=True)
+            # Experiments the user has OPENED list their procnos again too:
+            # processing into a new procno in TopSpin changes nothing the
+            # sample listing can see. Unopened experiments cost nothing.
+            for child in node.children or []:
+                if child.kind is NodeKind.EXPNO and child.is_fetched:
+                    self._list_procnos(child)
+        elif node.kind is NodeKind.EXPNO and node.is_fetched:
+            self._list_procnos(node)
+
+    def _list_procnos(self, node: Node) -> None:
+        if self._token.stopped or id(node) in self._listing_procnos:
+            return
+        self._listing_procnos.add(id(node))
+        node.fetch_in_flight = not node.is_fetched
+        task = _ProcnoTask(node, self._token)
+        task.signals.done.connect(self._on_procnos)
+        self._inflight.add(task)
+        self._pool.start(task)
+
+    def _on_procnos(self, task, node: Node, entries: list, error: str) -> None:
+        if not self._alive:
+            return
+        self._inflight.discard(task)
+        self._listing_procnos.discard(id(node))
+        node.fetch_in_flight = False
+        if not self._model.is_live(node):
+            return
+        if error and not entries:
+            # Reported, not recorded as a failure of the experiment: its
+            # default spectrum may load perfectly well. The expander goes,
+            # and a Refresh of the sample lists the procnos again.
+            if node.children is None:
+                self._model.applyChildren(node, [])
+            self.procnoProblem.emit(str(node.path), error)
+            self.populated.emit(node)
+            return
+        self._model.merge_procnos(node, entries)
+        self.populated.emit(node)
 
     def _populate_root(self, node: Node) -> None:
         cached = self._model.cached_index(node.path)

@@ -148,16 +148,25 @@ def test_expanding_sample_shows_its_expnos(two_samples):
     assert names == {"11", "21"}
 
 
-def test_expno_has_no_children(two_samples):
+def test_expno_lists_its_procnos_only_when_opened(two_samples):
+    """0.9.33: an experiment opens onto its procnos (pdata/<n>). Before that
+    it was a leaf (this test was test_expno_has_no_children). Nothing is
+    listed until it is opened, and a procno is a leaf."""
     model = model_for(two_samples)
     root_idx = model.index(0, 0)
     expand(model, root_idx)
     sample_idx = model.index(0, 0, root_idx)
     expand(model, sample_idx)
     expno_idx = model.index(0, 0, sample_idx)
-    assert model.rowCount(expno_idx) == 0
-    assert not model.hasChildren(expno_idx)
-    assert not model.canFetchMore(expno_idx)
+    assert model.rowCount(expno_idx) == 0          # not listed yet
+    assert model.hasChildren(expno_idx)            # but openable
+    assert model.canFetchMore(expno_idx)
+    expand(model, expno_idx)
+    assert model.rowCount(expno_idx) == 1
+    procno_idx = model.index(0, 0, expno_idx)
+    assert procno_idx.data() == "pdata/1"
+    assert not model.hasChildren(procno_idx)
+    assert not model.canFetchMore(procno_idx)
 
 
 def test_canFetchMore_reports_true_until_children_are_loaded(two_samples):

@@ -41,7 +41,8 @@ helspin/
   domain/          pure numpy/stdlib, no Qt. AST-enforced by test_architecture.py
     spectrum.py    AxisCalibration (ppm math), Spectrum1D/2D
     project.py     slots/blocks/boxes, DEFAULT_PALETTE (Okabe-Ito)
-    paths.py       Bruker path detection, expnos_with_data(), has_processed_data()
+    paths.py       Bruker path detection, expnos_with_data(), has_processed_data(),
+                   dataset_path()/split_procno()/processed_dir() (0.9.33)
     layout.py      NewFigureRequest -> Project  (LEGACY: not wired into the app)
     overlay.py     y-scaling modes, difference computation
     metadata.py    JCAMP stripping, barcode/title reading
@@ -189,6 +190,14 @@ a local disk hides everything.
 10. **Index rows are compact.** `ExpnoEntry`/`SampleEntry` use slots (a
     100,000-sample root holds about a million entries: ~190 MB with slots)
     and `from_row` decodes flags from a table.
+11. **Procnos are listed only when an experiment is OPENED** (0.9.33).
+    `list_procnos` (one listing of pdata + one per procno, plus a title
+    read) runs in `_ProcnoTask` on expand, and again on Refresh only for
+    experiments already opened. Never during discovery, indexing, verify or
+    a sample refresh of unopened rows, and never cached in the index (the
+    cache format is unchanged). An unopened experiment reports
+    `hasChildren` from `has_pdata` alone -- no I/O.
+    `test_procnos.py::test_browsing_lists_no_procnos_until_an_experiment_is_opened`.
 
 **Measured at 100,000 samples x 10 experiments** (0.9.17, this machine):
 streaming all rows in 1.4 s of GUI time; cache 63 MB, loaded in ~4 s on a
@@ -430,6 +439,32 @@ limit again; anything that grows faster than linearly must be fixed first.
   confusing than one that explains itself.
 - **A failed drop marks its browser row.** `mark_expno_failed`. A message
   alone is not feedback if the user has already looked away.
+
+### One path per processed data set (0.9.33)
+- **Procno 1 IS the experiment's path** (`.../41`); any other procno is its
+  directory (`.../41/pdata/2`). `domain.paths.dataset_path` /
+  `split_procno` are the only places this is decided. Every consumer --
+  trace identity, sessions, `processed_stamp`, `mark_expno_failed`, the CEST
+  panel -- takes that one path. Do not give procno 1 its own
+  `.../pdata/1` path: the experiment row and its `pdata/1` row would become
+  two traces of one spectrum, and sessions from before 0.9.33 would stop
+  matching.
+- **The experiment path reads pdata/1, or the first procno with a spectrum
+  when pdata/1 has none** (`processed_dir`). STD writes its spectra to
+  pdata/2..4; before 0.9.33 the row was offered (inspect_processed checks
+  every procno) and the drop failed on pdata/1. An EXPLICIT procno is never
+  redirected.
+- **Shape comes from the procno's files, not the raw data**
+  (`_processed_dimensionality`): a 1D projection or row of a 2D is 1r in a
+  2D experiment, a plane of a 3D is 2rr.
+- **nmrglue calibrates from acqus, not procs.** For a column / F1 projection
+  in a procno that is the wrong nucleus: when the procno's procs SF is >0.1%
+  from the acquisition BF1 it is calibrated from SW_p/SF/OFFSET instead
+  (`_axis_is_not_acquisition`). For 2D only in 3D experiments (planes), so
+  every 2D and pseudo-2D is calibrated exactly as before.
+- **A failed procno marks ITS row, never the experiment's**, and a listing
+  error is reported in the status bar, not recorded as a failure (the
+  `.failed = True` site count stays 3).
 
 ### Start-up cost is imports, not I/O
 - **Never import nmrglue at module level.** ~0.8 s, and it pulls scipy in

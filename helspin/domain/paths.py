@@ -127,6 +127,81 @@ def expnos_with_data(path: Path) -> list[Path]:
     return [e for e in expnos_in(path) if has_processed_data(e)]
 
 
+# -- one processed data set as a path (0.9.33) --------------------------------
+#
+# A plotted spectrum is identified by ONE path everywhere -- the trace list,
+# sessions, Refresh, failure marks. Procno 1 keeps the experiment's own path
+# (".../41"), exactly as before, so sessions and plots from earlier versions
+# mean what they meant. Any other procno is its real directory
+# (".../41/pdata/2"). The reader, the refresh stamp and the CEST panel split
+# such a path back into (experiment, procno) with split_procno(). These
+# helpers look at NAMES only -- no filesystem access -- so they are free to
+# call on the GUI thread.
+
+
+def is_procno_path(path) -> bool:
+    """".../<expno>/pdata/<n>" by name alone (no stat, unlike is_procno)."""
+    path = Path(path)
+    return is_number_name(path.name) and path.parent.name == "pdata"
+
+
+def split_procno(path, procno: int = 1) -> tuple[Path, int]:
+    """(experiment directory, procno) for a dataset path.
+
+    ".../41/pdata/2" -> (".../41", 2); ".../41" -> (".../41", procno).
+    """
+    path = Path(path)
+    if is_procno_path(path):
+        return path.parent.parent, int(path.name)
+    return path, int(procno)
+
+
+def dataset_path(expno, procno: int) -> Path:
+    """The ONE path that names (experiment, procno): see the note above."""
+    expno = Path(expno)
+    return expno if int(procno) == 1 else expno / "pdata" / str(int(procno))
+
+
+def dataset_name(path) -> str:
+    """"sample/expno" for procno 1, "sample/expno/procno" for any other --
+    the name a plot legend and a status message use."""
+    expno, procno = split_procno(path)
+    base = f"{expno.parent.name}/{expno.name}" if expno.parent.name else expno.name
+    return base if procno == 1 else f"{base}/{procno}"
+
+
+SPECTRUM_FILES = ("1r", "2rr")
+
+
+def processed_dir(path, procno: int = 1) -> Path:
+    """The pdata directory a dataset path is read from. WORKER THREAD: stats.
+
+    An explicit procno (".../pdata/2", or procno != 1) is used as given. The
+    experiment's own path means procno 1 -- unless pdata/1 holds no spectrum
+    and another procno does, in which case the lowest such procno is used.
+    An STD difference, for instance, writes its spectra to pdata/2..4 and
+    leaves pdata/1 empty: the browser rightly offered that experiment
+    (inspect_processed checks every procno), but dropping it read pdata/1
+    and failed. The normal case costs one stat more than before.
+    """
+    expno, number = split_procno(path, procno)
+    default = expno / "pdata" / str(number)
+    if is_procno_path(path) or number != 1:
+        return default
+    try:
+        if any((default / name).is_file() for name in SPECTRUM_FILES):
+            return default
+    except OSError:
+        return default
+    for candidate in procnos_in(expno):
+        try:
+            if any((candidate / name).is_file() for name in SPECTRUM_FILES):
+                return candidate
+        except OSError:
+            continue
+    return default
+
+
 @dataclass(frozen=True)
 class Resolved:
     """Outcome of resolving an arbitrary path.

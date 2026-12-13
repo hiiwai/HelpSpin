@@ -23,7 +23,7 @@ from ..domain.errors import (
     UnsupportedDimension,
 )
 from ..domain.metadata import read_title, resolve_barcode, strip_jcamp
-from ..domain.paths import is_expno, procnos_in
+from ..domain.paths import is_expno, processed_dir, procnos_in, split_procno
 from ..domain.ports import DataRoot, DatasetInfo
 from ..domain.project import Dimensionality
 
@@ -250,6 +250,95 @@ def _dimensionality(expno: Path) -> Dimensionality:
     )
 
 
+def _locate(path, procno: int = 1) -> tuple[Path, Path]:
+    """(experiment directory, pdata directory) for a dataset path.
+
+    ``path`` is an experiment (procno 1, or the first procno holding a
+    spectrum when pdata/1 holds none) or a procno directory
+    (".../41/pdata/2"); see domain.paths.dataset_path. acqus is always read
+    from the experiment, never from inside pdata.
+    """
+    expno, number = split_procno(path, procno)
+    pdata_dir = processed_dir(path, procno)
+    if not pdata_dir.is_dir():
+        raise DatasetNotFound(f"no pdata/{number} under {expno}")
+    names = ("1r", "2rr", "3rrr", "4rrrr")
+    if not any((pdata_dir / name).is_file() for name in names):
+        # nmrglue's own message for this ("No such file or directory: ...")
+        # names a file the user never asked for.
+        raise DatasetNotFound(
+            f"no processed spectrum (1r or 2rr) in pdata/{pdata_dir.name} "
+            f"of {expno.parent.name}/{expno.name}"
+        )
+    return expno, pdata_dir
+
+
+# Two frequencies more than 0.1% apart belong to different nuclei. SR (the
+# referencing shift between SF and BF1) is of order 1e-5, so an ordinary
+# spectrum never trips this.
+_OTHER_NUCLEUS = 1e-3
+
+
+def _axis_is_not_acquisition(dic: dict, acq_key: str, proc_key: str) -> bool:
+    """Does this processed axis belong to a DIFFERENT dimension than the
+    acquisition file nmrglue calibrates it from?
+
+    nmrglue's guess_udic takes sweep width and carrier from acqus (1D: the
+    direct dimension). That is right for a spectrum and for a row or F2
+    projection stored in another procno -- and wrong for a COLUMN or F1
+    projection, whose procs describe the indirect axis (15N, 13C): it would
+    be drawn on the 1H scale. The procno's own procs SF tells them apart.
+    """
+    acq = dic.get(acq_key) or {}
+    proc = dic.get(proc_key) or {}
+    try:
+        bf = float(acq.get("BF1") or acq.get("SFO1") or 0.0)
+        sf = float(proc.get("SF") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return bf > 0 and sf > 0 and abs(sf - bf) / bf > _OTHER_NUCLEUS
+
+
+def _axis_from_procs(proc: dict, where) -> tuple[float, float, float, str]:
+    """(sw_hz, obs_mhz, car_hz, nucleus) from a procs file alone: SW_p, SF
+    and OFFSET (the ppm of the first point), as TopSpin draws it."""
+    try:
+        sw = float(proc.get("SW_p") or 0.0)
+        obs = float(proc.get("SF") or 0.0)
+        offset = float(proc.get("OFFSET"))
+    except (TypeError, ValueError) as exc:
+        raise MissingParameter(f"cannot calibrate ppm axis for {where}: {exc}") from exc
+    if sw <= 0 or obs <= 0:
+        raise MissingParameter(
+            f"cannot calibrate ppm axis for {where}: SW_p={sw}, SF={obs}"
+        )
+    return sw, obs, offset * obs - sw / 2.0, strip_jcamp(proc.get("AXNUC")) or ""
+
+
+def _processed_dimensionality(pdata_dir: Path) -> Dimensionality | None:
+    """1D or 2D from the processed files in ONE procno, or None.
+
+    A procno need not have its experiment's dimensionality: a 1D projection
+    or a row of a 2D is stored as 1r in another procno, and a plane of a 3D
+    as 2rr. Deciding from the raw data (ser + acqu2s = 2D) read those as the
+    wrong shape.
+    """
+    pdata_dir = Path(pdata_dir)
+    try:
+        if (pdata_dir / "3rrr").is_file() or (pdata_dir / "4rrrr").is_file():
+            raise UnsupportedDimension(
+                f"pdata/{pdata_dir.name} holds a 3D or higher spectrum, "
+                "not supported"
+            )
+        if (pdata_dir / "2rr").is_file():
+            return Dimensionality.TWO_D
+        if (pdata_dir / "1r").is_file():
+            return Dimensionality.ONE_D
+    except OSError:
+        return None
+    return None
+
+
 def _dimensionality_from_flags(structure) -> Dimensionality | None:
     """Dimensionality from directory flags already gathered by the index.
 
@@ -321,6 +410,7 @@ class NmrglueReader:
         data_root: DataRoot | None = None,
     ) -> DatasetInfo:
         """Cheap metadata read for a browser row. Never loads array data."""
+        path, procno = split_procno(path, procno)
         if not is_expno(path):
             raise DatasetNotFound(f"{path} is not a Bruker expno")
 
@@ -424,13 +514,17 @@ class NmrglueReader:
         payload simply omitted it -- so this is the path that makes a drag
         work the instant a row appears rather than a second or two later.
         """
-        dimensionality = _dimensionality(Path(path))
+        dimensionality = _processed_dimensionality(processed_dir(path, procno))
+        if dimensionality is None:
+            expno, _ = split_procno(path, procno)
+            dimensionality = _dimensionality(expno)
         if dimensionality is Dimensionality.TWO_D:
             return 2, self.read_2d(path, procno)
         return 1, self.read_1d(path, procno)
 
     def probe_procnos(self, expno: Path) -> list[int]:
-        """Procnos available for an expno, for the (rare) case of >1."""
+        """Procnos available for an expno."""
+        expno, _ = split_procno(expno)
         return [int(p.name) for p in procnos_in(expno)]
 
     def read_1d(self, path: Path, procno: int = 1):
@@ -447,9 +541,7 @@ class NmrglueReader:
 
         from ..domain.spectrum import AxisCalibration, Spectrum1D
 
-        pdata_dir = Path(path) / "pdata" / str(procno)
-        if not pdata_dir.is_dir():
-            raise DatasetNotFound(f"no pdata/{procno} under {path}")
+        path, pdata_dir = _locate(path, procno)
 
         dic, data = ng.bruker.read_pdata(str(pdata_dir))
         data = np.asarray(data, dtype=np.float64)
@@ -460,24 +552,31 @@ class NmrglueReader:
         if data.size == 0:
             raise EmptySpectrum(f"empty processed data at {pdata_dir}")
 
-        udic = ng.bruker.guess_udic(dic, data)
-        u0 = udic[0]
-        sw_hz = float(u0.get("sw") or 0.0)
-        obs_mhz = float(u0.get("obs") or 0.0)
-        car_hz = float(u0.get("car") or 0.0)
-        nucleus = str(u0.get("label") or "")
-
-        if sw_hz <= 0 or obs_mhz <= 0:
-            raise MissingParameter(
-                f"cannot calibrate ppm axis for {pdata_dir}: "
-                f"sw={sw_hz}, obs={obs_mhz}"
+        if _axis_is_not_acquisition(dic, "acqus", "procs"):
+            # A column / F1 projection of a 2D kept in another procno.
+            sw_hz, obs_mhz, car_hz, nucleus = _axis_from_procs(
+                dic.get("procs", {}), pdata_dir
             )
+        else:
+            udic = ng.bruker.guess_udic(dic, data)
+            u0 = udic[0]
+            sw_hz = float(u0.get("sw") or 0.0)
+            obs_mhz = float(u0.get("obs") or 0.0)
+            car_hz = float(u0.get("car") or 0.0)
+            nucleus = str(u0.get("label") or "")
 
-        # Correct the axis when the data was cropped with STSR/STSI; a no-op on
-        # a normal spectrum. procs carries the direct dimension's parameters.
-        sw_hz, car_hz = _strip_corrected(
-            sw_hz, car_hz, dic.get("procs", {}), data.size
-        )
+            if sw_hz <= 0 or obs_mhz <= 0:
+                raise MissingParameter(
+                    f"cannot calibrate ppm axis for {pdata_dir}: "
+                    f"sw={sw_hz}, obs={obs_mhz}"
+                )
+
+            # Correct the axis when the data was cropped with STSR/STSI; a
+            # no-op on a normal spectrum. procs carries the direct
+            # dimension's parameters.
+            sw_hz, car_hz = _strip_corrected(
+                sw_hz, car_hz, dic.get("procs", {}), data.size
+            )
 
         acqus_values = read_acqus(Path(path) / "acqus")
         ns = int(float(acqus_values.get("NS", 1) or 1))
@@ -499,9 +598,7 @@ class NmrglueReader:
 
         from ..domain.spectrum import AxisCalibration, Spectrum2D
 
-        pdata_dir = Path(path) / "pdata" / str(procno)
-        if not pdata_dir.is_dir():
-            raise DatasetNotFound(f"no pdata/{procno} under {path}")
+        path, pdata_dir = _locate(path, procno)
 
         import warnings
 
@@ -524,6 +621,19 @@ class NmrglueReader:
         udic = ng.bruker.guess_udic(dic, data)
 
         def axis_for(dim: int, size: int, proc: dict) -> AxisCalibration:
+            # A plane of a 3D kept in a procno: its axes need not be the
+            # dimensions nmrglue maps them to (F2 <- acqus, F1 <- acqu2s).
+            # Checked only for 3D experiments, so every 2D and pseudo-2D is
+            # calibrated exactly as before.
+            acq_key = "acqu2s" if dim == 0 else "acqus"
+            if "acqu3s" in dic and _axis_is_not_acquisition(
+                    dic, acq_key, "proc2s" if dim == 0 else "procs"):
+                sw_hz, obs_mhz, car_hz, nucleus = _axis_from_procs(
+                    proc, pdata_dir
+                )
+                return AxisCalibration(size=size, sw_hz=sw_hz,
+                                       obs_mhz=obs_mhz, car_hz=car_hz,
+                                       nucleus=nucleus)
             u = udic[dim]
             sw_hz = float(u.get("sw") or 0.0)
             obs_mhz = float(u.get("obs") or 0.0)

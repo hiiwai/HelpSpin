@@ -566,6 +566,96 @@ def inspect_processed(expno_dir, procno: int = 1):
     )
 
 
+@dataclass(slots=True)
+class ProcnoEntry:
+    """One processed data set (pdata/<n>) of an experiment, from a listing.
+
+    Not kept in the cached index: procnos are listed only when the user opens
+    an experiment in the browser, so the cache format and the start-up cost
+    are exactly what they were.
+    """
+
+    name: str
+    dim: int = 0                        # 1, 2, 3 (3+: listed, not loadable)
+    has_processed: bool | None = None   # None: the listing could not be read
+    processed_note: str = ""
+    title: str = ""
+    error: str = ""                     # a failed load of this procno
+
+    @property
+    def loadable(self) -> bool:
+        return self.has_processed is not False and self.dim < 3
+
+    @property
+    def best_dim(self) -> int:
+        return self.dim
+
+    @property
+    def number(self) -> int:
+        return int(self.name)
+
+
+TITLE_MAX = 200
+
+
+def list_procnos(expno_dir) -> tuple[list[ProcnoEntry], str]:
+    """Every procno of one experiment. WORKER THREAD.
+
+    Returns (entries, error). Costs one listing of pdata plus one listing
+    per procno (plus one small read for a procno that has a title), and runs
+    only when the user expands an experiment -- never during discovery,
+    indexing or a refresh of rows nobody opened.
+    """
+    pdata = Path(expno_dir) / "pdata"
+    try:
+        with os.scandir(pdata) as entries:
+            candidates = sorted(
+                (e for e in entries if is_number_name(e.name) and e.is_dir()),
+                key=lambda e: int(e.name),
+            )
+    except FileNotFoundError:
+        return [], "no pdata folder: acquired but never processed"
+    except OSError as exc:
+        return [], f"could not read pdata ({exc.strerror or exc})"
+
+    out: list[ProcnoEntry] = []
+    for candidate in candidates:
+        entry = ProcnoEntry(name=candidate.name)
+        try:
+            with os.scandir(candidate.path) as inner:
+                names = {e.name for e in inner}
+        except OSError as exc:
+            entry.processed_note = (
+                f"could not read pdata/{candidate.name} "
+                f"({exc.strerror or exc})"
+            )
+            out.append(entry)
+            continue
+        if "3rrr" in names or "4rrrr" in names:
+            entry.dim, entry.has_processed = 3, True
+            entry.processed_note = "3D or higher is not supported"
+        elif "2rr" in names:
+            entry.dim, entry.has_processed = 2, True
+        elif "1r" in names:
+            entry.dim, entry.has_processed = 1, True
+        else:
+            entry.has_processed = False
+            entry.processed_note = (
+                f"no 1r or 2rr in pdata/{candidate.name} -- not processed "
+                "(or processed into another procno)."
+            )
+        if "title" in names:
+            try:
+                with open(Path(candidate.path) / "title",
+                          encoding="latin-1", errors="replace") as handle:
+                    text = handle.read(4096)
+                entry.title = " ".join(text.split())[:TITLE_MAX]
+            except OSError:
+                pass
+        out.append(entry)
+    return out, ""
+
+
 def processed_present(expno_dir, procno: int = 1):
     """True / False / None. See inspect_processed for what None means."""
     return inspect_processed(expno_dir, procno)[0]

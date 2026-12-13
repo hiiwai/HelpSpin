@@ -75,6 +75,10 @@ class DatasetFilterProxy(QSortFilterProxyModel):
             return model.root_matches(node, needle)
         if node.kind is NodeKind.SAMPLE:
             return model.sample_matches(node, needle)
+        if node.kind is NodeKind.PROCNO:
+            # Shown whenever its experiment is: the experiment row was the
+            # match, and its procnos are what the user opened it to see.
+            return True
 
         # An experiment. Its sample matching BY NAME means the user asked for
         # that sample -- show all of it, or the row they filtered for cannot

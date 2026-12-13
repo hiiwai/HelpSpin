@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.32
+Version 0.9.33
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -61,9 +61,25 @@ twice, so a loop cannot hang the scan.
 
 ### The browser
 
-The left panel is the tree: root → sample → experiment. Samples are listed
-directly under their data root, whatever folders they sit in; hover over a
-sample to see its folder (e.g. `NMR600_2026/data/ETHZ/Shared/NRAS`).
+The left panel is the tree: root → sample → experiment → processed data.
+Samples are listed directly under their data root, whatever folders they sit
+in; hover over a sample to see its folder (e.g.
+`NMR600_2026/data/ETHZ/Shared/NRAS`).
+
+**Processed data (procnos).** Open an experiment (its arrow) to see each of
+its processed data sets — `pdata/1`, `pdata/2`, … — with its shape (1D/2D);
+hover over one for its title. Each can be dragged onto the plot on its own,
+so two processings of the same FID (another window function, an F2 or F1
+projection, a row or column of a 2D, the off-resonance and difference
+spectra of an STD) can be overlaid. A procno other than 1 is named
+`sample/expno/procno` on the plot (e.g. `261211GB1/41/2`); `pdata/1` is the
+same spectrum as the experiment row and keeps its `sample/expno` name.
+Procnos without a 1r or 2rr are greyed, with the reason in the tooltip.
+Dragging the experiment row itself loads `pdata/1` — or, when `pdata/1`
+holds no spectrum, the first procno that does. Procnos are read only when you
+open an experiment, so browsing is as fast as before; right-click an opened
+experiment → **Refresh** (or Refresh All) after processing into a new procno
+in TopSpin.
 
 Type in the filter box to narrow by sample name, pulse programme, or any
 folder name between the data root and the sample — `ETHZ` shows every
@@ -463,7 +479,8 @@ at each level what it decided (searched, a sample, too deep, a link...), and
 whether the sample is in the explorer's saved index -- if not, press
 Refresh (F5). Any folder below the sample works too, e.g. `.../5/pdata/1`.
 `helspin --check /path/to/SAMPLE` then reports, experiment by experiment,
-whether a plottable spectrum is there.
+whether a plottable spectrum is there; `helspin --check
+/path/to/SAMPLE/EXPNO` also lists that experiment's procnos.
 
 To see what a search of a whole data root finds -- and which folders it
 could not read -- run the explorer's own search from a terminal:

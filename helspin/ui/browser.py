@@ -8,6 +8,7 @@ paste and the TopSpin bridge are conveniences layered on top of this.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from PySide6.QtCore import (
     QModelIndex,
@@ -209,6 +210,9 @@ class DatasetBrowser(QWidget):
         self._populator.discovering.connect(self._on_discovering)
         self._populator.rootEmpty.connect(self._on_root_empty)
         self._populator.indexProgress.connect(self._on_index_progress)
+        self._populator.procnoProblem.connect(
+            lambda path, message: self.statusChanged.emit(
+                f"{Path(path).parent.name}/{Path(path).name}: {message}"))
 
         # Scrolling is coalesced: a flick emits a valueChanged per pixel, and
         # scheduling a probe pass for each one would queue hundreds of
@@ -322,10 +326,13 @@ class DatasetBrowser(QWidget):
         if not current.isValid():
             return
         node = self._proxy.mapToSource(current).internalPointer()
-        if node is None or node.kind is not NodeKind.EXPNO:
+        if node is None or node.kind not in (NodeKind.EXPNO, NodeKind.PROCNO):
             return
         note = node.load_note()
-        self.statusChanged.emit(f"{node.display_name}: {note}" if note else "")
+        name = node.display_name
+        if node.kind is NodeKind.PROCNO and node.parent is not None:
+            name = f"{node.parent.display_name}/{name}"
+        self.statusChanged.emit(f"{name}: {note}" if note else "")
 
     def _on_expanded(self, proxy_index: QModelIndex) -> None:
         source_index = self._proxy.mapToSource(proxy_index)
@@ -447,7 +454,13 @@ class DatasetBrowser(QWidget):
         metadata survive, and any new rows are probed as on first expansion.
         """
         node: Node = source_index.internalPointer()
-        if node is None or node.kind is NodeKind.EXPNO:
+        if node is None or node.kind is NodeKind.PROCNO:
+            return
+        if node.kind is NodeKind.EXPNO:
+            # An opened experiment lists its procnos again; an unopened one
+            # has nothing on screen to refresh.
+            if node.is_fetched:
+                self._populator.refresh(node)
             return
         if not node.is_fetched:
             # Nothing on screen to merge into: clear any stale failure so the
@@ -508,7 +521,8 @@ class DatasetBrowser(QWidget):
         menu = QMenu(self._tree)
         if source_index is not None and source_index.isValid():
             node: Node = source_index.internalPointer()
-            if node is not None and node.kind is not NodeKind.EXPNO:
+            if node is not None and node.kind in (NodeKind.DATA_ROOT,
+                                                  NodeKind.SAMPLE):
                 label = "Refresh" if node.kind is NodeKind.SAMPLE else "Refresh Data Root"
                 menu.addAction(label, lambda: self.refresh_node(source_index))
                 if node.kind is NodeKind.DATA_ROOT:
@@ -517,6 +531,12 @@ class DatasetBrowser(QWidget):
                         f"Remove data root \u201c{node.display_name}\u201d",
                         lambda: self.remove_data_root_node(node),
                     )
+                menu.addSeparator()
+            elif (node is not None and node.kind is NodeKind.EXPNO
+                  and node.is_fetched):
+                # Lists the experiment's procnos again -- after processing
+                # into a new one in TopSpin, say.
+                menu.addAction("Refresh", lambda: self.refresh_node(source_index))
                 menu.addSeparator()
         menu.addAction("Refresh All", self.refresh_all)
         return menu

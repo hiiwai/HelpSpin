@@ -29,6 +29,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
 
 from ..domain.contour_colours import contour_pair
+from ..domain.paths import processed_dir
 from ..domain.project import DEFAULT_PALETTE as PALETTE
 from .dataset_model import MIME_DATASET
 from .figure_export import EXPORT_FILTERS, copy_figure_to_clipboard, save_figure
@@ -321,8 +322,10 @@ STAMP_FILES = ("1r", "2rr", "procs", "proc2s")
 
 def processed_stamp(path, procno: int = 1) -> tuple:
     """(name, mtime_ns, size) of the processed files of an experiment.
-    WORKER-SAFE; a handful of stats, no reads."""
-    pdata = Path(path) / "pdata" / str(procno)
+    WORKER-SAFE; a handful of stats, no reads. ``path`` may name a procno
+    (".../41/pdata/2"); the experiment's own path is whichever procno the
+    reader would load (see domain.paths.processed_dir)."""
+    pdata = processed_dir(path, procno)
     out = []
     for name in STAMP_FILES:
         try:

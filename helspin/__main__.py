@@ -478,21 +478,25 @@ class MainWindow(QMainWindow):
         Defensive: the browser's selection API is not part of this feature's
         contract, so a change there must not break opening the panel.
         """
-        from pathlib import Path as _Path
+        from .domain.paths import split_procno
+        from .ui.dataset_model import payload_path
 
         found = []
         try:
             for index in self._browser.selected_source_indexes():
                 node = index.internalPointer()
-                path = getattr(node, "path", None)
-                if path is None:
+                if getattr(node, "path", None) is None:
                     continue
-                candidate = _Path(path)
-                if (candidate / "acqus").is_file():
+                # A procno row (0.9.33) is passed as ".../41/pdata/2"; the
+                # CEST panel reads that procno's 2rr. acqus is in the
+                # experiment, not inside pdata.
+                candidate = payload_path(node)
+                expno, _ = split_procno(candidate)
+                if (expno / "acqus").is_file():
                     found.append(candidate)
         except Exception:
             return []
-        return found
+        return list(dict.fromkeys(found))
 
     def _add_data_root(self) -> None:
         directory = QFileDialog.getExistingDirectory(
@@ -954,11 +958,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(text[0].upper() + text[1:] + ".", 10000)
 
     def _on_reload_failed(self, path: str, message: str) -> None:
-        name = Path(path).name
-        sample = Path(path).parent.name
+        from .domain.paths import dataset_name
+
         self.statusBar().showMessage(
-            f"Could not re-read {sample}/{name} (still showing the earlier "
-            f"data): {message}", 15000)
+            f"Could not re-read {dataset_name(path)} (still showing the "
+            f"earlier data): {message}", 15000)
 
     def _on_load_failed(self, path: str, message: str) -> None:
         """A drop that could not be loaded must leave a visible trace.
@@ -969,10 +973,10 @@ class MainWindow(QMainWindow):
         message wiped within milliseconds, so a failed drop was
         indistinguishable from a drag that never registered.
         """
-        name = Path(path).name
-        sample = Path(path).parent.name
+        from .domain.paths import dataset_name
+
         self.statusBar().showMessage(
-            f"Could not load {sample}/{name}: {message}", 15000
+            f"Could not load {dataset_name(path)}: {message}", 15000
         )
         self._browser.mark_dataset_failed(path, message)
 
@@ -1206,7 +1210,7 @@ def check_datasets(target) -> int:
     disk, experiment by experiment, so a wrong conclusion can be seen for what
     it is rather than argued about.
     """
-    from .core.dataset_index import inspect_processed, scan_expnos
+    from .core.dataset_index import inspect_processed, list_procnos, scan_expnos
 
     target = Path(target).expanduser()
     if not target.is_dir():
@@ -1220,6 +1224,17 @@ def check_datasets(target) -> int:
             state, note = inspect_processed(target)
             mark = {True: "OK  ", False: "NO  ", None: "??  "}[state]
             print(f"{mark}{target.name}: {note or 'has processed data'}")
+            # Each processed data set, as the browser lists them when this
+            # experiment is opened (0.9.33).
+            procnos, error = list_procnos(target)
+            if error:
+                print(f"      procnos: {error}")
+            for procno in procnos:
+                pmark = ("OK  " if procno.loadable
+                         else "??  " if procno.has_processed is None else "NO  ")
+                shape = f"{procno.dim}D" if procno.dim else "--"
+                why = procno.processed_note if not procno.loadable else procno.title
+                print(f"  {pmark}pdata/{procno.name:<4} {shape:<3} {why}".rstrip())
             return 0
         print(f"{target}: no experiments found here")
         return 2

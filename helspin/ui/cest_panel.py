@@ -67,6 +67,7 @@ from ..domain.cest import (
     row_noise,
     window_indices,
 )
+from ..domain.paths import dataset_name, split_procno
 from ..infrastructure.cest_reader import (
     classify,
     load_pseudo_2d,
@@ -898,10 +899,16 @@ class CestPanel(QWidget):
             self.load(Path(self._data_path))
 
     def load(self, expno: Path) -> None:
-        """Load an experiment and pre-fill both tabs from what it is."""
-        expno = Path(expno)
+        """Load an experiment and pre-fill both tabs from what it is.
+
+        ``expno`` may also name one procno (".../41/pdata/2", a procno row
+        dragged from the browser): its 2rr is read, the rest from the
+        experiment."""
+        source = Path(expno)
+        expno, procno = split_procno(source)
         try:
-            data = load_pseudo_2d(expno, prefer=self._source.currentData())
+            data = load_pseudo_2d(expno, procno=procno,
+                                  prefer=self._source.currentData())
         except Exception as exc:
             self._notes.setPlainText(f"Could not load {expno}: {exc}")
             QMessageBox.warning(self, "CEST", f"Could not load this experiment:\n{exc}")
@@ -910,7 +917,7 @@ class CestPanel(QWidget):
         self._data_full = data
         self._data = self._limited(data)
         data = self._data
-        self._data_path = expno
+        self._data_path = source
         self._offsets = None
         self._offsets_full = None
         self._fit = None
@@ -1849,8 +1856,7 @@ class CestPanel(QWidget):
                           self._z)
 
     def _overlay_label(self, path, acqus) -> str:
-        path = Path(path)
-        label = f"{path.parent.name or path}/{path.name}"
+        label = dataset_name(path)
         # A field and duration suffix, because the usual reason to overlay is
         # a power or saturation-time series and the expno alone does not say
         # which is which.
@@ -1888,9 +1894,11 @@ class CestPanel(QWidget):
         Offsets stay relative to each experiment's own carrier, which is
         what makes Z-spectra from different sessions comparable.
         """
-        expno = Path(expno)
+        source = Path(expno)
+        expno, procno = split_procno(source)
         try:
-            data = load_pseudo_2d(expno, prefer=self._source.currentData())
+            data = load_pseudo_2d(expno, procno=procno,
+                                  prefer=self._source.currentData())
         except Exception as exc:
             return f"{expno.name}: could not load ({exc})"
         kind = classify(str(data.acqus.get("PULPROG", "")))
@@ -1933,7 +1941,7 @@ class CestPanel(QWidget):
             z = self._measure_z(rows, data.ppm, offsets, data.sfo1_mhz, centre)
         except CestError as exc:
             return f"{expno.name}: could not build the Z-spectrum ({exc})"
-        label = self._overlay_label(expno, data.acqus)
+        label = self._overlay_label(source, data.acqus)
         if bounds is not None:
             first = bounds[0] + 1
             label += f" [rows {first}\u2013{first + data.n_rows - 1}]"
