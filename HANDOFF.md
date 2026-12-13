@@ -290,6 +290,22 @@ limit again; anything that grows faster than linearly must be fixed first.
 
 ### Crosshair
 - **Both lines carry their value**, x above the frame and y at the right edge.
+- **Crosshair and cursor traces are ONE overlay** (0.9.34):
+  `_show_cursor_overlay` puts both in `self._crosshair`, so every path that
+  clears the crosshair (redraw, leave, export, mode change) clears the
+  traces. Do not give the traces their own artist list -- each clearing
+  path would need a twin, and the first one missed bakes a trace into an
+  exported figure.
+- **`_map_axes`** ([(axes, [maps])], reset at the top of `_redraw`, filled by
+  the two 2D redraws) is where a map is drawn. The crosshair follows the
+  hovered map panel (before 0.9.34 only the first panel had one).
+- **Cursor traces** (right-click, 2D): slice = nearest row/column, baseline
+  at THAT row's ppm; positive up (row) / left (column) in SCREEN terms via
+  (top - bottom) and (left - right), so axis direction never flips them.
+  One scale for all maps: |intensity| x |Y scale|, max inside the view ->
+  TRACE_HEIGHT; cached on axes id, limits, matrix id and Y scale
+  (`_trace_reference`). Plotted with scalex/scaley=False so they never move
+  the view. Not in sessions or undo. `tests/test_cursor_traces.py`.
 - **RIGHT_MARGIN is reserved in tight_layout** for the y label. It is drawn
   outside the axes and tight_layout runs before it exists, so without the
   reservation matplotlib clips it off the figure. Assert with

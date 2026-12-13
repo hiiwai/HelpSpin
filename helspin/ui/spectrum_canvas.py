@@ -121,6 +121,18 @@ class _PlotCanvas(FigureCanvasQTAgg):
 CONTOUR_CROP_MARGIN = 2
 
 
+def _within(axis: np.ndarray, value: float) -> bool:
+    """Is ``value`` inside the span of a ppm axis (either direction)?"""
+    if axis.size == 0 or not math.isfinite(value):
+        return False
+    return float(np.nanmin(axis)) <= value <= float(np.nanmax(axis))
+
+
+def _nearest(axis: np.ndarray, value: float) -> int:
+    """Index of the axis point nearest ``value``."""
+    return int(np.nanargmin(np.abs(axis - value)))
+
+
 def crop_slice(axis: np.ndarray, high: float, low: float,
                margin: int = CONTOUR_CROP_MARGIN) -> slice:
     """Index range of a monotonic ppm axis that covers [low, high].
@@ -610,6 +622,19 @@ class SpectrumCanvas(QWidget):
     CONTOUR_NEGATIVE = "negative"
     CONTOUR_SIGNS = (CONTOUR_BOTH, CONTOUR_POSITIVE, CONTOUR_NEGATIVE)
 
+    # 1D slices through the 2D maps at the cursor (0.9.34): right-click ->
+    # Trace F2 (row) / Trace F1 (column) / Trace F1 + F2.
+    TRACE_OFF = "off"
+    TRACE_F2 = "f2"          # the row at the cursor's F1, drawn along F2
+    TRACE_F1 = "f1"          # the column at the cursor's F2, drawn along F1
+    TRACE_BOTH = "both"
+    TRACE_MODES = (TRACE_OFF, TRACE_F2, TRACE_F1, TRACE_BOTH)
+    # The tallest |intensity| x Y scale of the maps inside the view reaches
+    # this fraction of the plot's height (row) or width (column).
+    TRACE_HEIGHT = 0.25
+    TRACE_HEIGHT_STEP = 1.5
+    TRACE_HEIGHT_LIMITS = (0.02, 20.0)
+
     def __init__(self, reader=None, pool: QThreadPool | None = None, parent=None):
         super().__init__(parent)
         if reader is None:
@@ -695,6 +720,14 @@ class SpectrumCanvas(QWidget):
         self._show_pulprog = True
         self._crosshair = None
         self._crosshair_enabled = True
+        # The axes a 2D map is drawn on, each with the maps drawn there:
+        # [(axes, [trace, ...])]. Overlay has one entry, side-by-side one per
+        # panel, 1D none. Filled by the 2D redraws; what the cursor traces
+        # and the crosshair use to know where a map is.
+        self._map_axes: list = []
+        self._trace_mode = self.TRACE_OFF
+        self._trace_height = self.TRACE_HEIGHT
+        self._trace_reference_cache = None   # (key, reference intensity)
         # Pinned markers: (orientation, value) in DATA coordinates, so they
         # stay on the feature through pan, zoom and rescale rather than on a
         # fixed part of the screen -- a marker that drifts off the peak it
@@ -1908,6 +1941,7 @@ class SpectrumCanvas(QWidget):
         # Every redraw, 1D ones included: removing the last 2D map switches
         # the canvas to 1D, and its matrix must not stay alive in the cache.
         self._prune_contour_cache()
+        self._map_axes = []
         # 2D spectra get their own panel layout: contours cannot share an axis
         # with 1D traces meaningfully, and comparing 2D spectra means putting
         # them side by side.
@@ -2118,6 +2152,7 @@ class SpectrumCanvas(QWidget):
                 self._draw_contours(self._axes, trace, f2, f1)
             self._axes.set_xlim(*f2)   # descending, NMR convention
             self._axes.set_ylim(*f1)
+            self._map_axes = [(self._axes, list(maps))]
         self._axes.set_xlabel("F2 (ppm)")
         self._axes.set_ylabel("F1 (ppm)")
         if self._show_grid:
@@ -2199,6 +2234,8 @@ class SpectrumCanvas(QWidget):
             ax.set_xlim(*f2)   # descending, NMR convention
             ax.set_ylim(*f1)
         axes_list[0].set_ylabel("F1 (ppm)")
+        self._map_axes = [(ax, [trace])
+                          for ax, trace in zip(axes_list, panels, strict=False)]
 
         # Markers on every 2D panel so a shared F1/F2 line is visible across
         # all of them; the value is written once, on the first panel, rather
@@ -2874,6 +2911,26 @@ class SpectrumCanvas(QWidget):
         remove.setEnabled(bool(self._markers) and point is not None)
         clear = menu.addAction("Clear all markers", self.clear_markers)
         clear.setEnabled(bool(self._markers))
+        if self.mode() == "2D":
+            # Direct, checkable items: one click shows a trace, a second
+            # click on the checked one hides it again.
+            menu.addSeparator()
+            for mode, text in ((self.TRACE_F2, "Trace F2 (row)"),
+                               (self.TRACE_F1, "Trace F1 (column)"),
+                               (self.TRACE_BOTH, "Trace F1 + F2")):
+                # *_args absorbs QAction's `checked`: PySide passes it to a
+                # slot that can take an argument, and it would overwrite m.
+                action = menu.addAction(
+                    text, lambda *_args, m=mode: self._toggle_trace_mode(m))
+                action.setCheckable(True)
+                action.setChecked(self._trace_mode == mode)
+            height = menu.addMenu("Trace height")
+            height.addAction("Taller", lambda: self._rescale_trace_from_menu(
+                self.TRACE_HEIGHT_STEP))
+            height.addAction("Shorter", lambda: self._rescale_trace_from_menu(
+                1.0 / self.TRACE_HEIGHT_STEP))
+            height.addAction("Reset", lambda: self._rescale_trace_from_menu(None))
+            height.setEnabled(self._trace_mode != self.TRACE_OFF)
         return menu
 
     # ------------------------------------------------------------- markers
@@ -3950,28 +4007,56 @@ class SpectrumCanvas(QWidget):
         if self._drag_start is not None and event.inaxes is self._axes:
             self._continue_drag(event)
             return
-        if event.inaxes is not self._axes:
+        target = event.inaxes
+        on_map = any(target is ax for ax, _maps in self._map_axes)
+        if target is None or (target is not self._axes and not on_map):
             self._clear_crosshair()
             return
-        if not getattr(self, "_crosshair_enabled", True):
+        crosshair = getattr(self, "_crosshair_enabled", True)
+        traces = on_map and self._trace_mode != self.TRACE_OFF
+        if not crosshair and not traces:
             return
+        self._show_cursor_overlay(target, float(event.xdata),
+                                  float(event.ydata), crosshair=crosshair)
+
+    def _show_cursor_overlay(self, ax, x: float, y: float,
+                             crosshair: bool = True) -> None:
+        """Crosshair and/or cursor traces at (x, y), replacing the last ones.
+
+        Both live in self._crosshair, so every path that clears the crosshair
+        -- a redraw, leaving the plot, an export -- clears the traces too.
+        """
         self._clear_crosshair()
-        vline = self._axes.axvline(
-            event.xdata, color="#888888", linewidth=0.6, linestyle="--", alpha=0.8
+        artists = []
+        if crosshair:
+            artists.extend(self._crosshair_artists(ax, x, y))
+        if self._trace_mode != self.TRACE_OFF and self._map_axes:
+            artists.extend(self._cursor_traces(x, y))
+        self._crosshair = tuple(artists) if artists else None
+        if crosshair:
+            self.cursorMoved.emit(float(x), float(y))
+        self._canvas.draw_idle()
+
+    def _crosshair_artists(self, ax, x: float, y: float) -> list:
+        """The two dashed lines and their values, on ``ax`` (the hovered
+        map panel in side-by-side 2D; before 0.9.34 only the first panel had
+        a crosshair at all)."""
+        vline = ax.axvline(
+            x, color="#888888", linewidth=0.6, linestyle="--", alpha=0.8
         )
-        hline = self._axes.axhline(
-            event.ydata, color="#888888", linewidth=0.6, linestyle="--", alpha=0.8
+        hline = ax.axhline(
+            y, color="#888888", linewidth=0.6, linestyle="--", alpha=0.8
         )
         # The ppm value at the cursor, drawn on the plot itself -- reading it
         # off the axis by eye is exactly what a crosshair is meant to avoid.
         # No "ppm" on the plot labels: the axis directly beneath already says
         # it, and the crosshair readouts are where space is tightest.
         digits = self._cursor_decimals
-        label = self._axes.text(
-            event.xdata, 1.005, f"{event.xdata:.{digits}f}",
+        label = ax.text(
+            x, 1.005, f"{x:.{digits}f}",
             # x in DATA coords (follows the cursor), y in AXES coords (pinned
             # just above the frame) -- that is what get_xaxis_transform gives.
-            transform=self._axes.get_xaxis_transform(),
+            transform=ax.get_xaxis_transform(),
             ha="center", va="bottom", fontsize=8, color="#333333",
             clip_on=False,
         )
@@ -3981,15 +4066,13 @@ class SpectrumCanvas(QWidget):
         # shifts and the indirect dimension is often the one being read -- half
         # the crosshair was decoration. In 1D the second number is an
         # intensity, so it is formatted as one rather than labelled ppm.
-        if self.mode() == "2D":
-            y_text = f"{event.ydata:.{digits}f}"
-        else:
-            y_text = f"{event.ydata:.4g}"      # an intensity, not a shift
-        y_label = self._axes.text(
-            1.005, event.ydata, y_text,
+        # In 1D the second number is an intensity, not a shift.
+        y_text = f"{y:.{digits}f}" if self.mode() == "2D" else f"{y:.4g}"
+        y_label = ax.text(
+            1.005, y, y_text,
             # Mirror of the above: y in DATA coords so it tracks the line,
             # x in AXES coords so it stays pinned outside the right spine.
-            transform=self._axes.get_yaxis_transform(),
+            transform=ax.get_yaxis_transform(),
             ha="left", va="center", fontsize=8, color="#333333",
             clip_on=False,
             # A backing box, so the value stays readable if a long number or a
@@ -3997,9 +4080,152 @@ class SpectrumCanvas(QWidget):
             bbox={"facecolor": "white", "edgecolor": "none",
                   "alpha": 0.75, "pad": 1.0},
         )
-        self._crosshair = (vline, hline, label, y_label)
-        self.cursorMoved.emit(float(event.xdata), float(event.ydata))
-        self._canvas.draw_idle()
+        return [vline, hline, label, y_label]
+
+    # -- traces at the cursor (2D, 0.9.34) -----------------------------------
+    #
+    # The 1D slice through every drawn map at the cursor, on the map itself,
+    # following the pointer: the row (along F2) at the cursor's F1, the
+    # column (along F1) at its F2, or both. Rules:
+    #
+    # * Each slice sits at the ppm of the row / column it IS (the nearest data
+    #   point), not at the raw cursor position, so it steps from row to row.
+    # * Positive intensity points UP for a row and LEFT for a column (towards
+    #   higher ppm, like TopSpin's F1 projection) -- in screen terms, whatever
+    #   the axis direction.
+    # * One scale for all maps in the figure: intensity x Y scale, with the
+    #   tallest |value| inside the view reaching TRACE_HEIGHT of the plot.
+    #   Relative intensities between overlaid maps are therefore true as
+    #   scaled -- what a comparison needs -- and the wheel (Y scale of the
+    #   selected map) changes its trace as it changes its contours.
+    # * A UI overlay: never in an exported image, a session or undo.
+
+    def trace_mode(self) -> str:
+        return self._trace_mode
+
+    def set_trace_mode(self, mode: str) -> None:
+        if mode not in self.TRACE_MODES:
+            raise ValueError(f"unknown trace mode {mode!r}")
+        self._trace_mode = mode
+        self._clear_crosshair()
+
+    def trace_height(self) -> float:
+        return self._trace_height
+
+    def scale_trace_height(self, factor: float | None) -> None:
+        """Multiply the trace height by ``factor``; None resets it."""
+        if factor is None:
+            self._trace_height = self.TRACE_HEIGHT
+            return
+        if not (math.isfinite(factor) and factor > 0):
+            return
+        low, high = self.TRACE_HEIGHT_LIMITS
+        self._trace_height = min(max(self._trace_height * factor, low), high)
+
+    def _toggle_trace_mode(self, mode: str) -> None:
+        """Menu: a checked item clicked again turns traces off. Shown at
+        once at the right-click point, so the click has visible effect."""
+        self.set_trace_mode(self.TRACE_OFF if self._trace_mode == mode else mode)
+        self._show_at_context_point()
+
+    def _rescale_trace_from_menu(self, factor: float | None) -> None:
+        self.scale_trace_height(factor)
+        self._show_at_context_point()
+
+    def _show_at_context_point(self) -> None:
+        point = self._context_point
+        if point is None or self._trace_mode == self.TRACE_OFF:
+            return
+        if not any(ax is self._axes for ax, _maps in self._map_axes):
+            return
+        self._show_cursor_overlay(self._axes, point[0], point[1],
+                                  crosshair=getattr(self, "_crosshair_enabled",
+                                                    True))
+
+    def _trace_reference(self) -> float:
+        """max |intensity| x |Y scale| over the drawn maps inside the view.
+
+        Cached on everything it depends on -- the axes (a redraw makes new
+        ones), the view, each map's matrix object and Y scale -- so moving
+        the pointer costs only the two slices.
+        """
+        key = tuple(
+            (id(ax), tuple(ax.get_xlim()), tuple(ax.get_ylim()),
+             tuple((id(t.matrix), float(t.y_scale)) for t in maps))
+            for ax, maps in self._map_axes
+        )
+        cached = self._trace_reference_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        reference = 0.0
+        for ax, maps in self._map_axes:
+            left, right = ax.get_xlim()
+            bottom, top = ax.get_ylim()
+            for trace in maps:
+                matrix = trace.matrix
+                if matrix is None or np.asarray(matrix).size == 0:
+                    continue
+                rows = crop_slice(np.asarray(trace.ppm_f1), bottom, top, margin=0)
+                cols = crop_slice(np.asarray(trace.ppm_f2), left, right, margin=0)
+                window = np.abs(np.asarray(matrix)[rows, cols])
+                finite = np.isfinite(window)
+                if not finite.any():
+                    continue
+                peak = float(window[finite].max()) * abs(float(trace.y_scale))
+                reference = max(reference, peak)
+        self._trace_reference_cache = (key, reference)
+        return reference
+
+    def _cursor_traces(self, x: float, y: float) -> list:
+        """Line2D slices at (x, y) through every drawn map, for the current
+        trace mode. Empty when the cursor is outside every map."""
+        mode = self._trace_mode
+        if mode == self.TRACE_OFF:
+            return []
+        reference = self._trace_reference()
+        if not (math.isfinite(reference) and reference > 0):
+            return []          # nothing but zeros (or NaN) in view
+        rows_wanted = mode in (self.TRACE_F2, self.TRACE_BOTH)
+        cols_wanted = mode in (self.TRACE_F1, self.TRACE_BOTH)
+        lines = []
+        for ax, maps in self._map_axes:
+            left, right = ax.get_xlim()
+            bottom, top = ax.get_ylim()
+            for trace in maps:
+                if trace.matrix is None:
+                    continue
+                matrix = np.asarray(trace.matrix)
+                f1 = np.asarray(trace.ppm_f1, dtype=float)
+                f2 = np.asarray(trace.ppm_f2, dtype=float)
+                if matrix.ndim != 2 or matrix.shape != (f1.size, f2.size):
+                    continue
+                gain = self._trace_height * abs(float(trace.y_scale)) / reference
+                colour = self._name_colour_2d(trace)
+                if rows_wanted and _within(f1, y):
+                    row = _nearest(f1, y)
+                    cols = crop_slice(f2, left, right)
+                    values = matrix[row, cols].astype(float)
+                    # (top - bottom) is negative on an inverted axis, so
+                    # "positive = up the screen" holds either way.
+                    ys = f1[row] + values * gain * (top - bottom)
+                    (line,) = ax.plot(
+                        f2[cols], ys, color=colour, linewidth=1.0, zorder=6,
+                        scalex=False, scaley=False, label="_trace_f2",
+                        gid="cursor-trace-f2",
+                    )
+                    lines.append(line)
+                if cols_wanted and _within(f2, x):
+                    col = _nearest(f2, x)
+                    rows = crop_slice(f1, bottom, top)
+                    values = matrix[rows, col].astype(float)
+                    xs = f2[col] + values * gain * (left - right)
+                    (line,) = ax.plot(
+                        xs, f1[rows], color=colour, linewidth=1.0, zorder=6,
+                        scalex=False, scaley=False, label="_trace_f1",
+                        gid="cursor-trace-f1",
+                    )
+                    lines.append(line)
+        return lines
 
     def _on_mouse_press(self, event) -> None:
         """Begin dragging the selected trace vertically.

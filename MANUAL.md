@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.33
+Version 0.9.34
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -199,6 +199,22 @@ on white — Rainbow yellow, a light blue, or the complement of a strong blue,
 which is yellow — is darkened, keeping its hue, until it has at least 3:1
 contrast with the white background. Colours that are already visible are drawn
 exactly as chosen.
+
+### Traces at the cursor
+
+Right-click a 2D map and choose **Trace F2 (row)**, **Trace F1 (column)** or
+**Trace F1 + F2**: the 1D slice through the map at the cursor is drawn on the
+map and follows the pointer. The row is the one nearest the cursor's F1 and
+is drawn along F2, positive up; the column is drawn along F1, positive to the
+left. Click the ticked item again to turn traces off.
+
+- Every map on the plot gets its own slice, in its colour, all on **one
+  scale** (intensity × Y scale): overlaid maps compare as you have scaled
+  them, and the wheel changes the selected map's trace with its contours.
+  The tallest point in view reaches a quarter of the plot; **Trace height →
+  Taller / Shorter / Reset** changes that.
+- Side by side, every panel shows its slice at the same position.
+- Traces are never part of a saved or copied image, a session or undo.
 
 ---
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.34 - 2026-12-13 (test build -- not published until confirmed)
+
+### Added: traces at the cursor in 2D
+
+Requested: "in 2D mode the cursor can show the trace of the current cursor
+position -- right menu: show trace F1, or F2, or both".
+
+- Right-click a 2D map: **Trace F2 (row)**, **Trace F1 (column)**,
+  **Trace F1 + F2**. The slice through the map at the cursor is drawn on the
+  map and follows the pointer -- the row nearest the cursor's F1 along F2
+  (positive up), the column along F1 (positive left). Clicking the ticked
+  item again turns traces off.
+- Every drawn map gets its slice in its own colour, on one scale (intensity x
+  Y scale; the tallest point in view reaches a quarter of the plot), so
+  overlaid maps compare as scaled. **Trace height -> Taller / Shorter /
+  Reset** in the same menu.
+- Side by side, every panel shows its slice.
+- Traces are an overlay like the crosshair: never in a saved or copied image,
+  a session or undo.
+
+### Fixed: crosshair on the second and later 2D panels
+
+Side by side, only the first panel had a crosshair; it now follows the panel
+under the pointer.
+
+1719 tests (22 new).
+
 ## 0.9.33 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Added: every processed data set (procno) in the explorer
