@@ -129,10 +129,11 @@ def test_analyse_takes_a_typed_but_unconfirmed_number(qtbot, panel, gb1):
     wait(qtbot, panel)
     assert panel.result.settings.csa_ppm == 150.0
     assert panel.preset_keys[panel.cb_preset.currentIndex()] == "custom"
-    runs = dict(panel._analysis.runs)
+    previous = panel._analysis
     panel.btn_run.click()                        # nothing changed: still recalculates
     wait(qtbot, panel)
-    assert panel._analysis.runs["physics"] == runs["physics"] + 1
+    assert panel._analysis is not previous
+    assert panel._analysis.runs == {"processing": 1, "integration": 1, "physics": 1}
 
 
 def test_data_labels_are_short_lines_with_full_paths_in_tooltips(qtbot, panel, gb1):
@@ -358,3 +359,54 @@ def test_floats_parser():
     values, bad = tp._floats("1, x, 2e-1")
     assert values == [1.0, 0.2] and bad == ["x"]
     assert math.isclose(tp.PLOT_DPI, 100)
+
+
+# --- 0.9.40: Analyse recalculates everything --------------------------------
+
+
+def test_analyse_recalculates_everything_from_the_fids(qtbot, panel, gb1):
+    """Requested: "analyse should recalculate, and the report and fitting --
+    everything -- should be updated"."""
+    panel.load(gb1)
+    wait(qtbot, panel)
+    before = panel._analysis
+    panel.btn_run.click()
+    wait(qtbot, panel)
+    assert panel._analysis is not before                  # nothing reused
+    assert panel._analysis.runs == {"processing": 1, "integration": 1, "physics": 1}
+
+
+def test_analyse_redraws_every_plot_and_the_report(qtbot, panel, gb1, monkeypatch):
+    panel.load(gb1)
+    wait(qtbot, panel)
+    drawn = []
+    real = panel._draw
+    monkeypatch.setattr(panel, "_draw", lambda plot: (drawn.append(plot), real(plot)))
+    panel.report.setPlainText("old")
+    panel.table.setRowCount(0)
+    panel.sp_csa.lineEdit().setText("150.0")          # a physics-only edit
+    panel.btn_run.click()
+    wait(qtbot, panel)
+    assert set(drawn) == set(panel._plots)                # hidden tabs included
+    assert not panel._stale
+    assert all(plot.has_content() for plot in panel._plots)
+    assert "CSA 150.0 ppm" in panel.report.toPlainText()
+    assert panel.table.rowCount() == len(panel.result.per_peak) > 0
+    assert "CSA 150 ppm" in panel.summary.text()
+
+
+def test_requests_keep_the_most_thorough_kind(qtbot, panel, gb1, monkeypatch):
+    panel.load(gb1)
+    wait(qtbot, panel)
+    started = []
+    monkeypatch.setattr(panel._pool, "start", lambda job: started.append(job))
+    panel._job = object()                                  # pretend one is running
+    panel._request("analyse")
+    panel._request("full")
+    panel._request("analyse")
+    assert panel._want == "full"
+    panel._request("load")
+    panel._request("full")
+    assert panel._want == "load"
+    panel._job = None
+    panel._want = None
