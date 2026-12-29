@@ -9,9 +9,16 @@ original. What the window adds (zoom, markers, export size) is in
 tract_panel.py, applied after this function has drawn.
 
 The only difference: the figure is always given, so pyplot is not imported.
+
+``add_labels`` then writes into the finished figure what plot_result leaves
+out and a comparison needs (0.9.43, requested: "the critical parameter for all
+comparison"): temperature, field and scans, which of the pair is fast, and
+what was integrated. It changes text only.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 
@@ -64,3 +71,57 @@ def plot_result(res, fig, title=""):
     ax2.set_title("1st (red) / 2nd (blue) of pair", fontsize=10)
     fig.tight_layout()
     return fig
+
+
+def conditions(data, field_mhz) -> str:
+    """'298 K, 400 MHz, NS 32'; anything the experiment does not state is left out.
+
+    The field is the one tau_c was calculated with.
+    """
+    parts = []
+    if math.isfinite(data.temperature) and data.temperature > 0:
+        parts.append(f"{data.temperature:.0f} K")
+    if math.isfinite(field_mhz) and field_mhz > 0:
+        parts.append(f"{field_mhz:.0f} MHz")
+    scans = data.acqus.get("NS")
+    if isinstance(scans, (int, float)) and scans > 0:
+        parts.append(f"NS {scans:.0f}")
+    return ", ".join(parts)
+
+
+def pair_names(res) -> tuple[str, str]:
+    """Names of the 1st and 2nd FID of each pair, saying which one is fast.
+
+    From the fitted rates, not from the order: if the 2nd decays faster, the
+    figure must not claim the opposite.
+    """
+    first, second = ("fast", "slow") if res.fast_is_first else ("slow", "fast")
+    return f"1st of pair ({first})", f"2nd of pair ({second})"
+
+
+def _delay(seconds) -> str:
+    return f"{seconds * 1e6:g} µs" if seconds < 1e-3 else f"{seconds * 1e3:g} ms"
+
+
+def _integrated(res) -> str:
+    st = res.settings
+    if st.mode != "peaks":
+        return f"region {min(st.lo, st.hi):g}–{max(st.lo, st.hi):g} ppm"
+    n = len(res.peaks)
+    return f"sum of {n} peak windows" if n != 1 else "1 peak window"
+
+
+def add_labels(fig, res, data) -> None:
+    """Conditions, fast / slow and what was integrated, on a plot_result figure."""
+    left, right = fig.axes
+    measured = conditions(data, res.field_mhz)
+    if measured:
+        *name, tau = left.get_title().split("\n")
+        left.set_title("\n".join([*name, f"{measured} — {tau}"]), fontsize=10)
+    left.set_ylabel(f"I / I({_delay(res.delays[0])}), {_integrated(res)}")
+    names = pair_names(res)
+    for entry, name in zip(left.get_legend().get_texts(), names, strict=True):
+        _, rate = entry.get_text().split(":", 1)
+        entry.set_text(f"{name}:{rate}")
+    grey = "windows" if res.settings.mode == "peaks" else "region"
+    right.set_title(f"{right.get_title()}; grey = integrated {grey}", fontsize=10)

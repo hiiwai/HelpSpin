@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.43 - 2026-12-29 (test build -- not published until confirmed)
+
+### Added: how it was measured, in the TRACT figure
+
+Reported on 0.9.42: "still does not show MHz the field and ns ... which is
+important for comparison in the title", "missing fast and slow too in the
+plot". The standalone tool never drew them either.
+
+- **Title**: temperature, 1H field and number of scans, e.g.
+  "298 K, 400 MHz, NS 32", before tau_c. Read from the experiment; the field is
+  the one tau_c was calculated with. What acqus does not state is left out.
+- **Legend**: "1st of pair (fast)", "2nd of pair (slow)" -- from the fitted
+  rates, so a swapped pair is labelled correctly. Also in the Spectra tab.
+- **Y axis**: the first delay and what was integrated, e.g.
+  "I / I(10 us), sum of 10 peak windows".
+- **Right title**: "grey = integrated windows" (or region).
+- Titles and legend shrink in a small window instead of overlapping.
+- The drawing itself is still the original plot_result, unchanged.
+
+1915 tests (14 new).
+
 ## 0.9.42 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Changed: the TRACT Overview is drawn by the original code

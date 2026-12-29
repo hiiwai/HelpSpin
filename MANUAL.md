@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.42
+Version 0.9.43
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -892,6 +892,10 @@ decays and the per-peak table.
 The Overview is saved and copied as one figure, always 12 × 4.6 inches
 whatever the window size, so figures of different experiments have the same
 layout. It is drawn by the standalone tool's own code, so it is the same figure
-tract_core and tract_gui made, with the sample name as its title. Your zoom and
+tract_core and tract_gui made. HelSpin adds the words needed to compare
+experiments: the temperature, the ¹H field and the number of scans in the title
+(298 K, 400 MHz, NS 32, from acqus TE, the Field box and NS), which FID of the
+pair is **fast** and which **slow** (from the fitted rates), the first delay and
+what was integrated on the y axis, and what the grey bands are. Your zoom and
 markers are kept. To save one half, right-click it and choose **Save this panel
 only…** or **Copy this panel only** (6 × 4.6 inches).

@@ -21,7 +21,8 @@ Plots have the same right-click menu as the CEST panel: Save image, Copy image
 and markers.
 
 The Overview is ONE figure with two panels (0.9.41), drawn by the standalone
-tool's own plot_result (tract_figure.py, 0.9.42): the decays and the spectra
+tool's own plot_result (tract_figure.py, 0.9.42), then labelled with the
+temperature, field, scans and fast / slow (0.9.43). The decays and the spectra
 are saved and copied together, 12 x 4.6 in.
 """
 
@@ -32,6 +33,7 @@ import json
 import re
 import time
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +88,7 @@ from .cest_panel import (
 )
 from .dataset_model import MIME_DATASET
 from .figure_export import copy_figure_to_clipboard, save_figure
-from .tract_figure import plot_result
+from .tract_figure import add_labels, pair_names, plot_result
 
 NO_DATA_HINT = (
     "No TRACT experiment loaded. Select a TRACT (tractf3gpphwg) spectrum on the "
@@ -100,6 +102,7 @@ PLOT_DPI = 100
 # the window size, so figures of different experiments are identical in layout.
 OVERVIEW_INCHES = (12.0, 4.6)
 OVERVIEW_PANEL_INCHES = (6.0, 4.6)      # one panel saved on its own
+TITLE_SIZE, LEGEND_SIZE, TITLE_SIZE_MIN = 10.0, 9.0, 4.0     # as in plot_result
 
 # Jobs are owned by Python, not by Qt (setAutoDelete(False)), and the pool keeps
 # no Python reference to a running QRunnable. The panel holds each job until its
@@ -284,6 +287,7 @@ class _OverviewCanvas(FigureCanvasQTAgg):
         self.panels = (_OverviewPanel(self, left),
                        _OverviewPanel(self, right, wheel_zoom=True))
         self.drawn: tuple | None = None        # what is drawn; see _draw_overview
+        self._fitted: tuple | None = None      # figure size the text was fitted to
 
     def attach(self) -> None:
         """Take over a figure plot_result has just drawn.
@@ -294,6 +298,7 @@ class _OverviewCanvas(FigureCanvasQTAgg):
         # Figure.tight_layout() leaves the figure without a layout engine, so
         # the margins would not follow the window size any more.
         self.figure.set_layout_engine("tight")
+        self._fitted = None
         left, right = self.figure.axes
         # The delay labels sit at a fixed ppm: zoomed in, they were drawn over
         # the decay panel. Same place, but tied to the frame's left edge.
@@ -302,16 +307,58 @@ class _OverviewCanvas(FigureCanvasQTAgg):
             label.set_x((label.get_position()[0] - x0) / (x1 - x0))
             label.set_transform(right.get_yaxis_transform())
             label.set_clip_on(True)
-        # A very long sample name would run into the other panel's title.
-        longest = max(len(line) for line in left.get_title().split("\n"))
-        if longest > 50:
-            left.title.set_fontsize(max(5.0, 10.0 * 50 / longest))
+        # In a small window the legend is wider than its frame; it must not
+        # push the frames apart. Inside the frame this changes nothing.
+        left.get_legend().set_in_layout(False)
         for panel, axes in zip(self.panels, (left, right), strict=True):
             panel.attach(axes)
 
+    def fit_text(self) -> None:
+        """Shrink the titles, both alike, when one is wider than its place,
+        and the legend when it is wider than its frame.
+
+        Titles are not part of the layout's width, so in a small window, or
+        with a long sample name, one was drawn over the other. Each is centred
+        on its frame and may reach half way to the next frame, or the edge.
+        """
+        shown = [p.axes for p in self.panels if p.axes.get_visible()]
+        boxes = [axes.get_position() for axes in shown]
+        edges = [0.0, *((a.x1 + b.x0) / 2 for a, b in pairwise(boxes)), 1.0]
+        renderer, scale = self.get_renderer(), 1.0
+        for i, (axes, box) in enumerate(zip(shown, boxes, strict=True)):
+            centre = (box.x0 + box.x1) / 2
+            room = 2 * min(centre - edges[i], edges[i + 1] - centre)
+            axes.title.set_fontsize(TITLE_SIZE)
+            width = axes.title.get_window_extent(renderer).width
+            if width > 0:
+                scale = min(scale, 0.97 * room * self.figure.bbox.width / width)
+        for axes in shown:
+            axes.title.set_fontsize(max(TITLE_SIZE_MIN, TITLE_SIZE * scale))
+            legend = axes.get_legend()
+            if legend is None:
+                continue
+            for text in legend.get_texts():
+                text.set_fontsize(LEGEND_SIZE)
+            width = legend.get_window_extent(renderer).width
+            room = 0.9 * axes.get_position().width * self.figure.bbox.width
+            if width > room > 0:
+                for text in legend.get_texts():
+                    text.set_fontsize(max(TITLE_SIZE_MIN, LEGEND_SIZE * room / width))
+
+    def draw(self) -> None:
+        # Measuring text is slow, and the crosshair redraws on every mouse
+        # move: fit only a new figure (attach, export) or a new size.
+        size = tuple(self.figure.bbox.size)
+        if size != self._fitted:
+            self._fitted = size
+            self.fit_text()
+            self.figure.get_layout_engine().execute(self.figure)
+            self.fit_text()                      # now with the room it really has
+        super().draw()
+
     def clear(self) -> None:
         """Two empty frames, also after a drawing that failed half way."""
-        self.drawn = None
+        self.drawn = self._fitted = None
         self.figure.clear()
         axes = self.figure.subplots(1, 2)
         self.figure.set_layout_engine("tight")
@@ -371,9 +418,13 @@ class _OverviewCanvas(FigureCanvasQTAgg):
                     axes.set_visible(axes is panel.axes)
                 panel.axes.set_subplotspec(GridSpec(1, 1, figure=figure)[0])
             # From the default margins, not the window's: tight layout depends
-            # a little on where it starts, so the window size would show.
-            figure.subplots_adjust(**{k: rcParams[f"figure.subplot.{k}"]
-                                      for k in margins})
+            # a little on where it starts, so the window size would show. The
+            # first pass only finds the room there is for the titles.
+            start = {k: rcParams[f"figure.subplot.{k}"] for k in margins}
+            figure.subplots_adjust(**start)
+            engine.execute(figure)
+            self.fit_text()
+            figure.subplots_adjust(**start)
             engine.execute(figure)
             figure.set_layout_engine("none")
             yield figure
@@ -385,6 +436,7 @@ class _OverviewCanvas(FigureCanvasQTAgg):
                 axes.set_subplotspec(slot)
             figure.set_size_inches(size, forward=False)
             figure.subplots_adjust(**margins)
+            self._fitted = None
             self.draw_idle()
 
 
@@ -1031,6 +1083,7 @@ class TractPanel(QWidget):
             view = spectra.axes.get_xlim(), spectra.axes.get_ylim()
         try:
             plot_result(r, canvas.figure, title=self.data.folder.parent.name)
+            add_labels(canvas.figure, r, self.data)
         except Exception:
             canvas.clear()
             raise
@@ -1069,8 +1122,9 @@ class TractPanel(QWidget):
             amide = view
         top = max(r.spec_a[0][amide].max(), r.spec_b[0][amide].max())
         top = top if top > 0 else 1.0
-        ax.plot(ppm[view], r.spec_a[i][view], color=RED, lw=0.7, label="1st of pair")
-        ax.plot(ppm[view], r.spec_b[i][view], color=BLUE, lw=0.7, label="2nd of pair")
+        first, second = pair_names(r)
+        ax.plot(ppm[view], r.spec_a[i][view], color=RED, lw=0.7, label=first)
+        ax.plot(ppm[view], r.spec_b[i][view], color=BLUE, lw=0.7, label=second)
         ax.axhline(0, color="k", lw=0.4)
         ax.set_ylim(-0.3 * top, 1.15 * top)
         self._shade(ax)

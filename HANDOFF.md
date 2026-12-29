@@ -1134,8 +1134,12 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   once at 100 dpi from matplotlib's defaults, exactly as tract_core did.
 - **The Overview is drawn by tract_core's own `plot_result`** (0.9.42,
   `ui/tract_figure.py`, copied line for line; requested: "I want to have the
-  exact code back"). Do not restyle or rewrite it. Labels asked for later go in
-  as an explicit, separate step, not into that function.
+  exact code back"). Do not restyle or rewrite it. What it leaves out goes in
+  as a separate step after it: `add_labels` (0.9.43; temperature, MHz, NS,
+  fast / slow, first delay, what was integrated -- requested repeatedly as
+  "the critical parameter for all comparison"; do not drop any of them).
+  `_OverviewCanvas.fit_text` shrinks titles and legend in small windows; it
+  runs only for a new figure or size, never per crosshair move.
   `tests/test_tract_overview.py` compares the source and the pixels with
   `tests/tract_reference_core.py`. It makes new axes at every call, so
   `_OverviewCanvas.attach()` re-binds the panels (markers move over), turns the

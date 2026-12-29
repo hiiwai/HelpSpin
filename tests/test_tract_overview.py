@@ -14,6 +14,7 @@ import io
 
 import numpy as np
 import pytest
+from matplotlib import rcParams
 from matplotlib.figure import Figure
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
@@ -98,7 +99,7 @@ def test_both_panels_are_one_figure_with_level_frames(panel):
 
 def test_the_drawing_code_is_the_standalone_tools_line_for_line():
     """Requested: "I want to have the exact code back ... do not make new codes"."""
-    def drawing(function):
+    def drawing(function):                   # add_labels is separate, on purpose
         lines = inspect.getsource(function).splitlines()
         return lines[lines.index("    fig.clear()"):]
 
@@ -122,7 +123,20 @@ def test_saved_overview_is_the_figure_of_the_standalone_tool(qtbot, panel, gb1, 
         panel.cb_mode.setCurrentIndex(1)
         qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
     ours, theirs = panel.overview.figure.axes, fig.axes
-    assert [a.get_title() for a in ours] == [a.get_title() for a in theirs]
+    # Only words were added (0.9.43); with the same words, the same picture.
+    name, tau = theirs[0].get_title().split("\n")
+    assert ours[0].get_title() == f"{name}\n298 K, 600 MHz, NS 32 — {tau}"
+    assert ours[1].get_title().startswith(theirs[1].get_title() + "; grey = ")
+    for a, b in zip(theirs, ours, strict=True):
+        a.set_title(b.get_title(), fontsize=10)
+        a.set_ylabel(b.get_ylabel())
+    for a, b in zip(theirs[0].get_legend().get_texts(),
+                    ours[0].get_legend().get_texts(), strict=True):
+        assert b.get_text().replace(" (fast)", "").replace(" (slow)", "") == a.get_text()
+        a.set_text(b.get_text())
+    fig.subplots_adjust(**{k: rcParams[f"figure.subplot.{k}"] for k in (
+        "left", "right", "bottom", "top", "wspace", "hspace")})
+    fig.tight_layout()
     assert [a.get_xlim() for a in ours] == [a.get_xlim() for a in theirs]
     assert np.allclose([a.get_ylim() for a in ours], [a.get_ylim() for a in theirs])
     fig.savefig(tmp_path / "original.png", dpi=dpi)
@@ -467,7 +481,131 @@ def test_a_400_mhz_experiment_with_few_delays(qtbot, tmp_path, pulprog):
     qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
     assert widget.error == "" and widget.overview.has_content()
     assert "400.23 MHz" in widget.summary.text()
-    assert widget.decay_plot.axes.get_title().startswith("GB1_salt\nτc = ")
+    title = widget.decay_plot.axes.get_title()
+    assert title.startswith("GB1_salt\n298 K, 400 MHz, NS 32 — τc = ")
+    svg = widget.save_image(tmp_path / "f.svg").read_text(encoding="utf-8")
+    assert "298 K, 400 MHz, NS 32" in svg
+    assert "1st of pair (fast)" in svg and "2nd of pair (slow)" in svg
+    widget.sp_field.setValue(500.0)                  # the field tau_c was made with
+    qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
+    assert "298 K, 500 MHz, NS 32" in widget.decay_plot.axes.get_title()
     assert [t.get_text() for t in widget.stack_plot.axes.texts] == [
         "0.01 ms", "20 ms", "60 ms", "120 ms"]
     widget.shutdown()
+
+
+# ------------------------------------------------------------------ labels
+
+
+def labels(widget):
+    left, right = widget.overview.figure.axes
+    return (left.get_ylabel(), right.get_title(),
+            [t.get_text().split(":")[0] for t in left.get_legend().get_texts()])
+
+
+def test_the_figure_says_fast_slow_and_what_was_integrated(qtbot, panel):
+    """Reported on 0.9.42: "still does not show MHz the field and ns ...
+    important for comparison", "missing fast and slow too in the plot"."""
+    n = len(panel.result.peaks)
+    assert "298 K, 600 MHz, NS 32 — τc = " in panel.decay_plot.axes.get_title()
+    assert labels(panel) == (
+        f"I / I(10 µs), sum of {n} peak windows",
+        "1st (red) / 2nd (blue) of pair; grey = integrated windows",
+        ["1st of pair (fast)", "2nd of pair (slow)"])
+    for _ in range(2):                              # words are not added twice
+        panel.btn_run.click()
+        qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert panel.decay_plot.axes.get_title().count("MHz") == 1
+    assert labels(panel)[1].count("grey") == 1
+    panel.sp_npk.setValue(1)
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert labels(panel)[0] == "I / I(10 µs), 1 peak window"
+    panel.cb_mode.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert labels(panel)[:2] == (
+        "I / I(10 µs), region 7.8–10.5 ppm",
+        "1st (red) / 2nd (blue) of pair; grey = integrated region")
+    panel.tabs.setCurrentIndex(1)
+    for plot in (panel.short_plot, panel.long_plot):
+        assert [t.get_text() for t in plot.axes.get_legend().get_texts()] == [
+            "1st of pair (fast)", "2nd of pair (slow)"]
+
+
+def test_a_swapped_pair_is_labelled_by_its_rates(qtbot, tmp_path):
+    vd = "\n".join(["5m", "20m", "40m", "80m", "150m", "300m"]) + "\n"
+    folder = make_tract(tmp_path / "sw" / "1", swap=True, vd_text=vd)["folder"]
+    widget = TractPanel()
+    qtbot.addWidget(widget)
+    widget.show()
+    widget.load(folder)
+    qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
+    assert widget.result.fit_b.rate > widget.result.fit_a.rate
+    ylabel, _, legend = labels(widget)
+    assert legend == ["1st of pair (slow)", "2nd of pair (fast)"]
+    assert ylabel.startswith("I / I(5 ms), ")
+    widget.shutdown()
+
+
+@pytest.mark.parametrize("acqus, temperature, field, expected", [
+    ({"NS": 4}, 298.0, 600.13, "298 K, 600 MHz, NS 4"),
+    ({"NS": 128}, 298.1498, 400.23, "298 K, 400 MHz, NS 128"),
+    ({}, 283.0, 799.7, "283 K, 800 MHz"),
+    ({"NS": 0}, float("nan"), 400.23, "400 MHz"),
+    ({"NS": "?"}, 0.0, float("nan"), ""),
+])
+def test_conditions_leave_out_what_is_missing(acqus, temperature, field, expected):
+    from types import SimpleNamespace
+    data = SimpleNamespace(acqus=acqus, temperature=temperature)
+    assert tract_figure.conditions(data, field) == expected
+
+
+def test_an_experiment_without_ns_or_temperature_still_plots(qtbot, tmp_path):
+    folder = make_tract(tmp_path / "old" / "1")["folder"]
+    acqus = folder / "acqus"
+    acqus.write_text("\n".join(line for line in acqus.read_text().splitlines()
+                               if not line.startswith(("##$NS", "##$TE"))) + "\n")
+    widget = TractPanel()
+    qtbot.addWidget(widget)
+    widget.show()
+    widget.load(folder)
+    qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
+    assert widget.error == "" and widget.notes.text() == ""
+    assert widget.decay_plot.axes.get_title().startswith("old\n600 MHz — τc = ")
+    widget.shutdown()
+
+
+@pytest.mark.parametrize("width", [480, 700, 980, 1400])
+def test_titles_never_overlap_on_screen(panel, width):
+    canvas = panel.overview
+    canvas.setMinimumSize(10, 10)
+    canvas.resize(width, 400)
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    left, right = (ax.title.get_window_extent(renderer) for ax in canvas.figure.axes)
+    assert left.x1 < right.x0
+    size = panel.decay_plot.axes.title.get_fontsize()
+    assert size == 10 if width == 1400 else 4 <= size <= 10
+    legend = panel.decay_plot.axes.get_legend().get_window_extent(renderer)
+    frame = panel.decay_plot.axes.get_window_extent(renderer)
+    assert legend.width <= frame.width
+
+
+def test_text_is_full_size_again_after_a_small_window_and_after_saving(panel, tmp_path):
+    canvas = panel.overview
+    canvas.setMinimumSize(10, 10)
+    entry = panel.decay_plot.axes.get_legend().get_texts()[0]
+    for width, full in ((480, False), (1400, True)):
+        canvas.resize(width, 500)
+        canvas.draw()
+        size = panel.decay_plot.axes.title.get_fontsize(), entry.get_fontsize()
+        assert (size == (10, 9)) is full
+        panel.save_image(tmp_path / f"{width}.png", dpi=60)
+        canvas.draw()
+        again = panel.decay_plot.axes.title.get_fontsize(), entry.get_fontsize()
+        assert again == pytest.approx(size, abs=0.1)
+    assert np.array_equal(pixels(tmp_path / "480.png"), pixels(tmp_path / "1400.png"))
+
+
+def test_the_saved_title_is_full_size_for_ordinary_names(panel):
+    with panel.overview.export() as figure:
+        assert [ax.title.get_fontsize() for ax in figure.axes] == [10, 10]
