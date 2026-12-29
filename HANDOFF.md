@@ -1125,6 +1125,18 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   A physics-only result marks just the decay and sliding plots stale.
   `_TractPlot` fixes the base DPI at 100 (a high rc figure.dpi made the text
   huge; Qt does the HiDPI scaling).
+- **The Overview is ONE figure with two panels** (0.9.41; "gives space between
+  two graphs and I cannot make the identical figure any more"). Do not split
+  it into two canvases again. `_OverviewCanvas` owns the figure;
+  `decay_plot` / `stack_plot` are `_OverviewPanel`s on it with the same tools
+  as a `_Plot` (`_PlotTools` in cest_panel.py: crosshair, markers, wheel, pan).
+  Saved and copied through `export()`: fixed 12 x 4.6 in, margins laid out
+  once at 100 dpi from matplotlib's defaults, exactly as tract_core's
+  plot_result -- `tests/test_tract_overview.py` compares the pixels with it.
+  This is the one exception to "saved exactly as displayed".
+- Nothing in one panel may be drawn outside its frame at a DATA position: it
+  lands on the neighbour when zoomed. Delay labels use an axes x and
+  clip_on; marker labels are annotations with annotation_clip.
 - **Analyse = full recalculation** (0.9.40, requested): a fresh
   TractAnalysis (no cached spectra or fits), then `_draw_all` (hidden tabs
   too), table and report. Auto-apply on edits stays cached. Request kinds

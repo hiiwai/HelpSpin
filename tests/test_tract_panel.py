@@ -254,9 +254,13 @@ def test_csv_matches_the_service_output(qtbot, panel, gb1):
 def test_plot_menu_matches_cest(qtbot, panel, gb1):
     menu = panel.build_plot_menu(panel.decay_plot)
     texts = [a.text() for a in menu.actions() if a.text()]
-    assert texts == ["Save image…", "Copy image", "Add vertical marker here",
-                     "Add horizontal marker here", "Remove nearest marker",
-                     "Clear all markers"]
+    markers = ["Add vertical marker here", "Add horizontal marker here",
+               "Remove nearest marker", "Clear all markers"]
+    assert texts == ["Save image…", "Copy image", "Save this panel only…",
+                     "Copy this panel only"] + markers
+    texts = [a.text() for a in panel.build_plot_menu(panel.short_plot).actions()
+             if a.text()]
+    assert texts == ["Save image…", "Copy image"] + markers
     assert not any(a.isEnabled() for a in menu.actions() if a.text())
     panel.show()
     panel.load(gb1)

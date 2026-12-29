@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.40
+Version 0.9.41
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -874,8 +874,9 @@ it reads and fits.
   plots, the per-peak table and the sliding window — and the number of
   Monte-Carlo samples for the τc error.
 
-Tabs: **Overview** (decays of the 1st and 2nd FID of each pair with the fits,
-and a stack of spectra with the integration windows), **Spectra** (shortest
+Tabs: **Overview** (one figure with two panels: the decays of the 1st and 2nd
+FID of each pair with the fits, and a stack of spectra with the integration
+windows), **Spectra** (shortest
 and longest delay), **Per peak** (R, η and τc for each peak window),
 **Sliding window** (τc along the amide region) and **Report** (the text
 summary, also the header of the CSV). Notes below the result say when
@@ -884,6 +885,12 @@ something needs checking — e.g. the 2nd FID decaying faster than the 1st.
 Each plot has the same right-click menu as the CEST plots: **Save image…**
 (PNG, JPEG, TIFF, SVG, PDF, EPS, PS, PowerPoint), **Copy image** and markers.
 The spectra plots zoom with the wheel (Shift: vertical) and pan with a drag.
-**Save image…** in the window saves the decay plot, the shortest-delay
-spectrum or the sliding-window plot, depending on the tab. **Export CSV…**
-writes the decays and the per-peak table.
+**Save image…** in the window saves the Overview, the shortest-delay spectrum
+or the sliding-window plot, depending on the tab. **Export CSV…** writes the
+decays and the per-peak table.
+
+The Overview is saved and copied as one figure, always 12 × 4.6 inches
+whatever the window size, so figures of different experiments have the same
+layout — the figure the standalone tract_core tool made. Your zoom and markers
+are kept. To save one half, right-click it and choose **Save this panel
+only…** or **Copy this panel only** (6 × 4.6 inches).

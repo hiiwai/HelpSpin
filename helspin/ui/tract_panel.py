@@ -19,10 +19,14 @@ not, and recalculates EVERYTHING from the FIDs with nothing reused, then
 redraws every plot, the table and the report (0.9.40).
 Plots have the same right-click menu as the CEST panel: Save image, Copy image
 and markers.
+
+The Overview is ONE figure with two panels (0.9.41), as tract_core drew it:
+the decays and the spectra are saved and copied together, 12 x 4.6 in.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -30,6 +34,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+from matplotlib import rcParams
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from matplotlib.gridspec import GridSpec
 from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFont, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
@@ -68,7 +76,13 @@ from ..services.tract_analysis import (
     csv_text,
     report_text,
 )
-from .cest_panel import IMAGE_DPI, IMAGE_FILTERS, IMAGE_SUFFIXES, _Plot
+from .cest_panel import (
+    IMAGE_DPI,
+    IMAGE_FILTERS,
+    IMAGE_SUFFIXES,
+    _Plot,
+    _PlotTools,
+)
 from .dataset_model import MIME_DATASET
 from .figure_export import copy_figure_to_clipboard, save_figure
 
@@ -80,6 +94,10 @@ NO_DATA_HINT = (
 RED, BLUE = "C3", "C0"           # 1st / 2nd FID of each pair, as in tract_gui
 DEBOUNCE_MS = 120
 PLOT_DPI = 100
+# The Overview is saved at the size the standalone tract_core drew it, whatever
+# the window size, so figures of different experiments are identical in layout.
+OVERVIEW_INCHES = (12.0, 4.6)
+OVERVIEW_PANEL_INCHES = (6.0, 4.6)      # one panel saved on its own
 
 # Jobs are owned by Python, not by Qt (setAutoDelete(False)), and the pool keeps
 # no Python reference to a running QRunnable. The panel holds each job until its
@@ -173,8 +191,151 @@ class _TractPlot(_Plot):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.figure._original_dpi = PLOT_DPI
-        self.figure.set_dpi(PLOT_DPI * self.device_pixel_ratio)
+        _fix_base_dpi(self)
+
+
+def _fix_base_dpi(canvas) -> None:
+    canvas.figure._original_dpi = PLOT_DPI
+    canvas.figure.set_dpi(PLOT_DPI * canvas.device_pixel_ratio)
+
+
+class _OverviewPanel(_PlotTools, QObject):
+    """One panel of the Overview figure: used like a ``_TractPlot`` (axes,
+    markers, crosshair, zoom), but drawn on the canvas it shares."""
+
+    zoomed = Signal()
+
+    def __init__(self, canvas, axes, wheel_zoom: bool = False):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self.axes = axes
+        self._init_tools(wheel_zoom)
+
+    @property
+    def figure(self):
+        return self.canvas.figure
+
+    def _crosshair_move(self, event) -> None:
+        # A drag that starts in one panel may cross into the other: no
+        # crosshair there until the button is released.
+        if any(p._pan is not None for p in self.canvas.panels):
+            self.clear_crosshair()
+            return
+        super()._crosshair_move(event)
+
+    # What the shared tools need from a canvas.
+    def mpl_connect(self, name, slot):
+        return self.canvas.mpl_connect(name, slot)
+
+    def draw_idle(self) -> None:
+        self.canvas.draw_idle()
+
+    def width(self) -> int:
+        return self.canvas.width()
+
+    def height(self) -> int:
+        return self.canvas.height()
+
+    def devicePixelRatioF(self) -> float:                      # noqa: N802 (Qt)
+        return self.canvas.devicePixelRatioF()
+
+    def setFocusPolicy(self, policy) -> None:                  # noqa: N802 (Qt)
+        self.canvas.setFocusPolicy(policy)
+
+    def setCursor(self, cursor) -> None:                       # noqa: N802 (Qt)
+        self.canvas.setCursor(cursor)
+
+    def unsetCursor(self) -> None:                             # noqa: N802 (Qt)
+        self.canvas.unsetCursor()
+
+    def mapToGlobal(self, pos):                                # noqa: N802 (Qt)
+        return self.canvas.mapToGlobal(pos)
+
+
+class _OverviewCanvas(FigureCanvasQTAgg):
+    """Decays and spectra side by side in one figure, as tract_core drew them.
+
+    Two canvases in a splitter (0.9.36-0.9.40) could not give that figure:
+    each was saved on its own, with a gap between them on screen and frames
+    of different heights, because each had its own layout.
+    """
+
+    def __init__(self):
+        figure = Figure(figsize=OVERVIEW_INCHES, layout="tight")
+        super().__init__(figure)
+        _fix_base_dpi(self)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        # Below this the axis labels no longer fit beside each other.
+        self.setMinimumSize(480, 260)
+        left, right = figure.subplots(1, 2)
+        self.panels: tuple[_OverviewPanel, ...] = ()
+        self.panels = (_OverviewPanel(self, left),
+                       _OverviewPanel(self, right, wheel_zoom=True))
+
+    def panel_at(self, pos) -> _OverviewPanel:
+        """The panel under a widget position; between them, the nearer one."""
+        x = pos.x() / max(self.width(), 1)
+
+        def distance(panel):
+            box = panel.axes.get_position()
+            return max(box.x0 - x, x - box.x1, 0.0)
+
+        return min(self.panels, key=distance)
+
+    def wheelEvent(self, event):
+        panel = self.panel_at(event.position())
+        if panel._wheel_zoom:
+            panel.zoom_by_wheel(event)
+        else:
+            super().wheelEvent(event)
+
+    def has_content(self) -> bool:
+        return all(panel.has_content() for panel in self.panels)
+
+    def clear_crosshair(self, redraw: bool = True) -> None:
+        for panel in self.panels:
+            panel.clear_crosshair(redraw)
+
+    @contextlib.contextmanager
+    def export(self, panel: _OverviewPanel | None = None):
+        """The figure at its fixed export size: both panels, or `panel` alone.
+
+        The view (zoom, markers) is the one on screen; only the size changes,
+        and everything is put back afterwards. The margins are fixed once, at
+        PLOT_DPI, as tract_core did: laid out again at each file's own dpi
+        they came out a pixel different per format and per screen.
+        """
+        figure = self.figure
+        size, dpi = tuple(figure.get_size_inches()), figure.dpi
+        engine = figure.get_layout_engine()
+        margins = {k: getattr(figure.subplotpars, k)
+                   for k in ("left", "right", "bottom", "top", "wspace", "hspace")}
+        slots = [(p.axes, p.axes.get_subplotspec()) for p in self.panels]
+        try:
+            figure.set_dpi(PLOT_DPI)
+            if panel is None:
+                figure.set_size_inches(OVERVIEW_INCHES, forward=False)
+            else:
+                figure.set_size_inches(OVERVIEW_PANEL_INCHES, forward=False)
+                for axes, _ in slots:
+                    axes.set_visible(axes is panel.axes)
+                panel.axes.set_subplotspec(GridSpec(1, 1, figure=figure)[0])
+            # From the default margins, not the window's: tight layout depends
+            # a little on where it starts, so the window size would show.
+            figure.subplots_adjust(**{k: rcParams[f"figure.subplot.{k}"]
+                                      for k in margins})
+            engine.execute(figure)
+            figure.set_layout_engine("none")
+            yield figure
+        finally:
+            figure.set_layout_engine(engine)
+            figure.set_dpi(dpi)
+            for axes, slot in slots:
+                axes.set_visible(True)
+                axes.set_subplotspec(slot)
+            figure.set_size_inches(size, forward=False)
+            figure.subplots_adjust(**margins)
+            self.draw_idle()
 
 
 class _JobSignals(QObject):
@@ -404,10 +565,10 @@ class TractPanel(QWidget):
         out = QHBoxLayout()
         self.btn_save = QPushButton("Save image…")
         self.btn_save.setToolTip(
-            "Save the decay plot (Overview), the shortest-delay spectrum (Spectra)\n"
-            "or the sliding window plot: PNG, JPEG, TIFF, SVG, PDF, EPS, PS or\n"
-            f"PowerPoint, raster at {IMAGE_DPI} dpi. Every plot's right-click menu\n"
-            "saves that plot.")
+            "Save the Overview (decays and spectra in one figure, 12 \u00d7 4.6 in),\n"
+            "the shortest-delay spectrum (Spectra) or the sliding window plot: PNG,\n"
+            f"JPEG, TIFF, SVG, PDF, EPS, PS or PowerPoint, raster at {IMAGE_DPI} dpi.\n"
+            "Every plot's right-click menu saves that plot.")
         self.btn_save.setShortcut(QKeySequence.StandardKey.Save)
         self.btn_save.clicked.connect(lambda: self._save_image())
         self.btn_csv = QPushButton("Export CSV…")
@@ -423,9 +584,9 @@ class TractPanel(QWidget):
         scroll.setMinimumWidth(360)
 
         # --- results ---------------------------------------------------------
-        self.decay_plot = _TractPlot()
+        self.overview = _OverviewCanvas()
+        self.decay_plot, self.stack_plot = self.overview.panels
         self.decay_plot.x_format = "{:.1f}"
-        self.stack_plot = _TractPlot(wheel_zoom=True)
         self.short_plot = _TractPlot(wheel_zoom=True)
         self.long_plot = _TractPlot(wheel_zoom=True)
         self.sliding_plot = _TractPlot()
@@ -435,13 +596,12 @@ class TractPanel(QWidget):
             p.y_format = "{:.3g}"
         self._plots = (self.decay_plot, self.stack_plot, self.short_plot,
                        self.long_plot, self.sliding_plot)
-        for plot in self._plots:
+        self.overview.customContextMenuRequested.connect(
+            lambda pos: self._on_plot_menu(self.overview.panel_at(pos), pos))
+        for plot in (self.short_plot, self.long_plot, self.sliding_plot):
             plot.customContextMenuRequested.connect(
                 lambda pos, plot=plot: self._on_plot_menu(plot, pos))
 
-        overview = QSplitter(Qt.Horizontal)
-        overview.addWidget(self.decay_plot)
-        overview.addWidget(self.stack_plot)
         spectra = QSplitter(Qt.Vertical)
         spectra.addWidget(self.short_plot)
         spectra.addWidget(self.long_plot)
@@ -459,7 +619,7 @@ class TractPanel(QWidget):
         self.report.setFont(mono)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(overview, "Overview")
+        self.tabs.addTab(self.overview, "Overview")
         self.tabs.addTab(spectra, "Spectra")
         self.tabs.addTab(self.table, "Per peak")
         self.tabs.addTab(self.sliding_plot, "Sliding window")
@@ -830,8 +990,10 @@ class TractPanel(QWidget):
         s2 = r.main_s2
         tc, err, _ = r.tau_c[s2]
         name = dataset_name(self.data.folder)
+        # A very long sample name would run into the other panel's title.
         ax.set_title(f"{name}\nτc = {tc:.2f} ± {err:.2f} ns "
-                     f"(S² {s2}, CSA {r.settings.csa_ppm:g} ppm)", fontsize=10)
+                     f"(S² {s2}, CSA {r.settings.csa_ppm:g} ppm)",
+                     fontsize=max(5.0, min(10.0, 10.0 * 50 / len(name))))
         ax.legend(fontsize=9, loc="upper right")
         plot.draw_markers()
 
@@ -866,8 +1028,12 @@ class TractPanel(QWidget):
             off = k * 0.8 * top
             ax.plot(ppm[m], r.spec_a[i][m] + off, color=RED, lw=0.6)
             ax.plot(ppm[m], r.spec_b[i][m] + off, color=BLUE, lw=0.6)
-            ax.text(ppm[m].max() - 0.05, off + 0.15 * top, f"{r.delays[i]*1e3:g} ms",
-                    fontsize=8)
+            # At the left edge of the frame, also after zooming or panning in
+            # x (a label fixed at its ppm slid over the decay panel), and
+            # never outside the frame.
+            ax.text(0.05 / np.ptp(ppm[m]), off + 0.15 * top,
+                    f"{r.delays[i]*1e3:g} ms", fontsize=8, clip_on=True,
+                    transform=ax.get_yaxis_transform())
         self._shade(ax)
         ax.set_xlim(ppm[m].max(), ppm[m].min())
         ax.set_ylim(-0.4 * top, (len(rows) - 1) * 0.8 * top + 1.4 * top)
@@ -934,13 +1100,24 @@ class TractPanel(QWidget):
                 self.table.setItem(i, j, item)
 
     # ----------------------------------------------------- images and menus
+    # `plot` below is a plot of its own, one panel of the Overview, or
+    # self.overview: both panels as one figure.
     def _current_plot(self):
         return {1: self.short_plot, 3: self.sliding_plot}.get(self.tabs.currentIndex(),
-                                                              self.decay_plot)
+                                                              self.overview)
+
+    def _export_figure(self, plot):
+        """Context manager giving the figure to save or copy for `plot`."""
+        if plot is self.overview:
+            return self.overview.export()
+        if plot in self.overview.panels:
+            return self.overview.export(plot)
+        return contextlib.nullcontext(plot.figure)          # as displayed
 
     def default_image_name(self, plot=None) -> str:
         plot = plot if plot is not None else self._current_plot()
-        kind = {self.decay_plot: "decays", self.stack_plot: "spectra_stack",
+        kind = {self.overview: "overview",
+                self.decay_plot: "decays", self.stack_plot: "spectra_stack",
                 self.short_plot: "shortest", self.long_plot: "longest",
                 self.sliding_plot: "sliding"}.get(plot, "plot")
         if self._path is not None:
@@ -961,7 +1138,8 @@ class TractPanel(QWidget):
             path = path.with_name(path.name + ".png")
         try:
             plot.clear_crosshair(redraw=False)
-            save_figure(plot.figure, path, dpi=dpi)
+            with self._export_figure(plot) as figure:
+                save_figure(figure, path, dpi=dpi)
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
             raise TractError(f"could not write {path}: {exc}") from exc
         return path
@@ -973,15 +1151,17 @@ class TractPanel(QWidget):
             raise TractError("nothing is plotted yet")
         try:
             plot.clear_crosshair(redraw=False)
-            copy_figure_to_clipboard(plot.figure, dpi=dpi, clipboard=clipboard)
+            with self._export_figure(plot) as figure:
+                copy_figure_to_clipboard(figure, dpi=dpi, clipboard=clipboard)
         except (OSError, ValueError, RuntimeError) as exc:
             raise TractError(f"could not copy the image: {exc}") from exc
 
     def _ensure_drawn(self, plot) -> None:
         """A plot on a tab never opened is still stale: draw it before export."""
-        if plot in self._stale and self.result is not None:
-            self._stale.discard(plot)
-            self._draw(plot)
+        for part in (self.overview.panels if plot is self.overview else (plot,)):
+            if part in self._stale and self.result is not None:
+                self._stale.discard(part)
+                self._draw(part)
 
     def _copy_image(self, plot=None) -> None:
         try:
@@ -1014,8 +1194,14 @@ class TractPanel(QWidget):
         """Menu construction only -- never exec(), so tests can drive it."""
         menu = QMenu(self)
         has = plot.has_content()
-        menu.addAction("Save image…", lambda: self._save_image(plot)).setEnabled(has)
-        menu.addAction("Copy image", lambda: self._copy_image(plot)).setEnabled(has)
+        whole = self.overview if plot in self.overview.panels else plot
+        menu.addAction("Save image…", lambda: self._save_image(whole)).setEnabled(has)
+        menu.addAction("Copy image", lambda: self._copy_image(whole)).setEnabled(has)
+        if whole is not plot:
+            menu.addAction("Save this panel only…",
+                           lambda: self._save_image(plot)).setEnabled(has)
+            menu.addAction("Copy this panel only",
+                           lambda: self._copy_image(plot)).setEnabled(has)
         menu.addSeparator()
         point = plot.context_point
         v = menu.addAction("Add vertical marker here",

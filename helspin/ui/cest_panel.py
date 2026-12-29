@@ -101,32 +101,21 @@ IMAGE_DPI = 300
 DEFAULT_MARKER_STYLE = {"color": "#888888", "width": 0.6, "dash": "--", "alpha": 0.8}
 
 
-class _Plot(FigureCanvasQTAgg):
-    """Small matplotlib canvas with an optional residual strip.
+class _PlotTools:
+    """Crosshair, markers, wheel zoom and drag pan for ONE set of axes.
 
-    Wheel scrolling zooms the x axis about the cursor. Typing numbers into
-    range boxes is fine for a precise window but hopeless for hunting, which
-    is what the Z-spectrum is actually for -- the reader wants to sweep along
-    the baseline looking for a dip, not compute two bounds each time.
+    Mixed into ``_Plot`` (a canvas with one plot) and into the TRACT
+    Overview's panels (two plots sharing one canvas), so the gestures are the
+    same everywhere. The host supplies ``axes``, ``figure``, ``draw_idle``,
+    ``mpl_connect`` and the usual widget geometry, and a ``zoomed`` signal.
     """
 
-    zoomed = Signal()
+    residual_axes = None
 
-    def __init__(self, residuals: bool = False, wheel_zoom: bool = False):
-        figure = Figure(figsize=(5.4, 3.8), layout="constrained")
-        super().__init__(figure)
-        if residuals:
-            self.axes = figure.add_subplot(4, 1, (1, 3))
-            self.residual_axes = figure.add_subplot(4, 1, 4, sharex=self.axes)
-        else:
-            self.axes = figure.add_subplot(1, 1, 1)
-            self.residual_axes = None
+    def _init_tools(self, wheel_zoom: bool) -> None:
         self._wheel_zoom = wheel_zoom
         if wheel_zoom:
             self.setFocusPolicy(Qt.WheelFocus)
-        # Right-click menu, as on the main spectrum canvas. The panel builds
-        # the menu, because only it knows which actions apply.
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
         # Pinned markers in DATA coordinates, as on the main canvas, so they
         # stay on the feature through zoom and redraw.
         self.markers: list[tuple[str, float]] = []
@@ -241,16 +230,13 @@ class _Plot(FigureCanvasQTAgg):
             self._pan = None
             self.unsetCursor()
 
-    def wheelEvent(self, event):
+    def zoom_by_wheel(self, event) -> None:
         """Zoom x about the cursor; with Shift held, zoom y instead.
 
         Anchored on the cursor rather than the axis centre so the feature
         under the pointer stays put -- centre-anchored zoom walks the thing
         you are looking at off the edge.
         """
-        if not self._wheel_zoom:
-            super().wheelEvent(event)
-            return
         delta = event.angleDelta().y()
         if not delta:
             return
@@ -380,24 +366,66 @@ class _Plot(FigureCanvasQTAgg):
                 if orientation == "vertical":
                     self._marker_artists += [
                         self.axes.axvline(value, **line),
-                        self.axes.text(
-                            value, 1.005, self.x_format.format(value),
-                            transform=self.axes.get_xaxis_transform(),
-                            ha="center", va="bottom", fontsize=8,
-                            color=style["color"], clip_on=False,
+                        self._marker_label(
+                            self.x_format.format(value), (value, 0.5), (value, 1.005),
+                            self.axes.get_xaxis_transform(),
+                            ha="center", va="bottom", color=style["color"],
                         ),
                     ]
                 else:
                     self._marker_artists += [
                         self.axes.axhline(value, **line),
-                        self.axes.text(
-                            1.002, value, self.y_format.format(value),
-                            transform=self.axes.get_yaxis_transform(),
-                            ha="left", va="center", fontsize=8,
-                            color=style["color"], clip_on=False,
+                        self._marker_label(
+                            self.y_format.format(value), (0.5, value), (1.002, value),
+                            self.axes.get_yaxis_transform(),
+                            ha="left", va="center", color=style["color"],
                         ),
                     ]
         self.draw_idle()
+
+    def _marker_label(self, text, on_line, position, transform, **style):
+        """A value label just outside the frame, beside its marker line.
+
+        An annotation, because annotation_clip hides it while its marker is
+        zoomed or panned out of view. A plain text stayed where the marker
+        would have been: outside the axes, squeezing the plot -- and, with two
+        plots in one figure, on top of the neighbour.
+        """
+        return self.axes.annotate(
+            text, xy=on_line, xycoords=transform, xytext=position,
+            textcoords=transform, annotation_clip=True, clip_on=False,
+            fontsize=8, **style)
+
+
+class _Plot(_PlotTools, FigureCanvasQTAgg):
+    """Small matplotlib canvas with an optional residual strip.
+
+    Wheel scrolling zooms the x axis about the cursor. Typing numbers into
+    range boxes is fine for a precise window but hopeless for hunting, which
+    is what the Z-spectrum is actually for -- the reader wants to sweep along
+    the baseline looking for a dip, not compute two bounds each time.
+    """
+
+    zoomed = Signal()
+
+    def __init__(self, residuals: bool = False, wheel_zoom: bool = False):
+        figure = Figure(figsize=(5.4, 3.8), layout="constrained")
+        super().__init__(figure)
+        if residuals:
+            self.axes = figure.add_subplot(4, 1, (1, 3))
+            self.residual_axes = figure.add_subplot(4, 1, 4, sharex=self.axes)
+        else:
+            self.axes = figure.add_subplot(1, 1, 1)
+        # Right-click menu, as on the main spectrum canvas. The panel builds
+        # the menu, because only it knows which actions apply.
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._init_tools(wheel_zoom)
+
+    def wheelEvent(self, event):
+        if self._wheel_zoom:
+            self.zoom_by_wheel(event)
+        else:
+            super().wheelEvent(event)
 
 
 class CestPanel(QWidget):

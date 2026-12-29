@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.41 - 2026-12-29 (test build -- not published until confirmed)
+
+### Fixed: the TRACT Overview is one figure again
+
+Reported on 0.9.39: "gives space between two graphs and I cannot make the
+identical figure any more". The standalone tract_core drew the decays and the
+spectra as one figure; HelSpin (since 0.9.36) drew two plots side by side,
+with a gap, frames of different heights, and Save image wrote only the decays.
+
+- Both panels are one figure on screen, with level frames.
+- **Save image…** and **Copy image** on the Overview give both panels as one
+  12 x 4.6 inch figure, whatever the window size -- the figure of the
+  standalone tool (compared pixel by pixel in the tests). Zoom and markers
+  are kept. All formats, PowerPoint included.
+- Right-click also has **Save this panel only…** and **Copy this panel only**.
+- The delay labels (0.01 ms ... 300 ms) stay at the left edge when zooming.
+- A marker's value label is hidden while its marker is zoomed out of view
+  (also in the CEST plots); it used to float outside the frame.
+
+Includes 0.9.40 (Analyse recalculates everything).
+
+1890 tests (27 new).
+
 ## 0.9.40 - 2026-12-13 (test build -- not published until confirmed)
 
 ### Changed: TRACT Analyse recalculates and redraws everything
