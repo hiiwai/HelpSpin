@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.43
+Version 0.9.44
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -840,6 +840,13 @@ explorer — so raw TRACT data that was never processed (no pdata to plot) can b
 analysed too. In the window, **Open…** chooses an experiment, and experiments
 can be dragged in from the explorer.
 
+With several TRACT experiments, **TRACT…** opens the one you added or clicked
+last, in Loaded spectra or in the explorer. Which one is shown is in the first
+bold line of the window and in the figure title: sample/number, temperature,
+field and number of scans (GB1/12, 284 K, 600 MHz, NS 32). The
+temperature is TE from that experiment's acqus: the temperature that was set,
+not one measured in the sample.
+
 The window reads the raw `ser`, the `vdlist` (or `lists/vd/<VDLIST>` in
 TopSpin 5) and acqus, and works on its own thread: HelSpin stays usable while
 it reads and fits.
@@ -893,7 +900,8 @@ The Overview is saved and copied as one figure, always 12 × 4.6 inches
 whatever the window size, so figures of different experiments have the same
 layout. It is drawn by the standalone tool's own code, so it is the same figure
 tract_core and tract_gui made. HelSpin adds the words needed to compare
-experiments: the temperature, the ¹H field and the number of scans in the title
+experiments: the experiment number, the temperature, the ¹H field and the number
+of scans in the title
 (298 K, 400 MHz, NS 32, from acqus TE, the Field box and NS), which FID of the
 pair is **fast** and which **slow** (from the fitted rates), the first delay and
 what was integrated on the y axis, and what the grey bands are. Your zoom and

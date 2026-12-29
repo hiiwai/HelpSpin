@@ -34,6 +34,7 @@ class SpectrumListPanel(QWidget):
     """Selection + per-trace vertical scale for the loaded spectra."""
 
     selectionChanged = Signal(int)            # index, -1 for none
+    rowPressed = Signal()                     # any click, also on the selected row
     yScaleChanged = Signal(int, float)        # index, scale
     yOffsetChanged = Signal(int, float)       # index, vertical offset
     xOffsetChanged = Signal(int, float)       # index, ppm shift
@@ -68,6 +69,7 @@ class SpectrumListPanel(QWidget):
         # Extended so two spectra can be picked for a difference.
         self._list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._list.currentRowChanged.connect(self._on_row_changed)
+        self._list.itemPressed.connect(lambda _item: self.rowPressed.emit())
         self._list.itemChanged.connect(self._on_item_changed)
 
         self._scale_spin = QDoubleSpinBox()

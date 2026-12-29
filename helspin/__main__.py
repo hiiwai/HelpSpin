@@ -273,6 +273,11 @@ class MainWindow(QMainWindow):
         self._canvas.viewChanged.connect(self._sync_tract_button)
         self._canvas.historyChanged.connect(self._sync_tract_button)
         self._spectrum_list.selectionChanged.connect(self._sync_tract_button)
+        # Which of the two was clicked last decides what TRACT… opens (0.9.44).
+        self._tract_from_explorer = False
+        self._browser.tree.pressed.connect(self._on_explorer_pressed)
+        self._spectrum_list.rowPressed.connect(self._on_plot_picked)
+        self._spectrum_list.selectionChanged.connect(self._on_plot_picked)
         self._sync_tract_button()
 
         if not self._browser.data_roots():
@@ -518,21 +523,29 @@ class MainWindow(QMainWindow):
             return ""
 
     def _tract_target(self):
-        """The experiment File -> TRACT… analyses, or None.
+        """The experiment TRACT… analyses, or None.
 
-        The spectrum selected on the plot when it was recorded with a TRACT
-        pulse program; otherwise a single TRACT experiment selected in the
-        explorer, so raw (never processed) TRACT data can be analysed too.
+        The spectrum selected on the plot, or the single experiment selected
+        in the explorer (so raw, never processed data can be analysed too).
+        When both are TRACT, the one clicked last: before 0.9.44 the plot
+        always won, so clicking another experiment in the explorer and
+        pressing TRACT… opened the first one again without a word.
         """
         from .domain.tract import is_tract_program
 
         on_plot = self._selected_tract_trace()
-        if on_plot is not None:
+        if on_plot is not None and not self._tract_from_explorer:
             return on_plot
         single = self._single_selected_dataset()
         if single is not None and is_tract_program(self._pulse_program_of(single)):
             return single
-        return None
+        return on_plot
+
+    def _on_explorer_pressed(self, *_args) -> None:
+        self._tract_from_explorer = True
+
+    def _on_plot_picked(self, *_args) -> None:
+        self._tract_from_explorer = False
 
     def _single_selected_dataset(self):
         """The one dataset selected in the explorer, or None.
@@ -805,6 +818,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not open session", str(exc))
             return
+        self._tract_from_explorer = False       # an older click there is history
         self._sync_spectrum_list()
         self._adjustment_bar.set_mode(self._canvas.mode())
         self._sync_view_buttons()

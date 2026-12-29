@@ -251,6 +251,9 @@ class Trace:
     # out of order still lands in the right place. See
     # _insert_trace.
     load_position: int = -1
+    # Counts drops and never goes back, unlike load_position, which starts
+    # again from the number of spectra left after some were removed.
+    drop_order: int = -1
     line_width: float = 0.8
     line_style: str = "-"      # matplotlib style: '-', '--', ':', '-.'
     # 2D spectra carry a matrix plus both ppm axes. ppm/intensity stay empty
@@ -655,6 +658,7 @@ class SpectrumCanvas(QWidget):
         self._ppm_range: tuple[float, float] | None = None
         self._inflight: set = set()
         self._selected_index: int | None = None
+        self._drops = 0
         self._default_line_width = 0.8
         self._palette_override: list[str] | None = None
         # Appearance per SLOT (1st spectrum loaded, 2nd, ...), set from
@@ -1721,9 +1725,10 @@ class SpectrumCanvas(QWidget):
         # In flight plus already loaded is exactly the index this dataset
         # would have had if loading were instantaneous.
         position = len(self._traces) + len(self._inflight)
+        self._drops += 1
         self._pending_meta[Path(path)] = {
             "pulse_program": pulse_program, "nucleus": nucleus,
-            "position": position,
+            "position": position, "drop_order": self._drops,
         }
         task = _LoadTask(self._reader, path, label, dimensionality)
         task.signals.stamped.connect(self._on_stamped)
@@ -1834,6 +1839,34 @@ class SpectrumCanvas(QWidget):
                     existing.label_base_pos = None
         return index
 
+    def _select_added(self, selected, index: int) -> None:
+        """Which spectrum is selected after the one at `index` was added.
+
+        The first spectrum dropped becomes the selection, so the wheel and
+        y-scale controls work immediately without an extra click; later ones
+        leave it alone. `selected` is the trace selected before the insert.
+
+        Except TRACT (0.9.44): the TRACT… button opens the selected spectrum,
+        so with one selected, dropping a second and pressing TRACT… silently
+        analysed the first again. A newly added TRACT experiment is selected;
+        of several dropped together, the last one, whatever order they load in.
+        """
+        from ..domain.tract import is_tract_program
+
+        if self._selected_index is None:
+            self._selected_index = index
+            return
+        added = self._traces[index]
+        if is_tract_program(added.pulse_program) and (
+                selected is None
+                or not is_tract_program(selected.pulse_program)
+                or added.drop_order >= selected.drop_order):
+            self._selected_index = index
+        elif selected is not None and is_tract_program(selected.pulse_program):
+            # The new one was inserted ahead: stay on the same spectrum.
+            self._selected_index = next(
+                i for i, trace in enumerate(self._traces) if trace is selected)
+
     def _slot_for(self, position: int) -> dict:
         """Style for a drop position, so colour does not depend on load order.
 
@@ -1865,8 +1898,10 @@ class SpectrumCanvas(QWidget):
             line_style=slot["style"],
         )
         trace.source_stamp = self._stamps.pop(path, None)
-        index = self._insert_trace(trace, position)
         trace.pulse_program = meta.get("pulse_program", "")
+        trace.drop_order = meta.get("drop_order", self._drops)
+        selected = self.selected_trace()
+        index = self._insert_trace(trace, position)
         trace.nucleus = meta.get("nucleus", "")
         if acquisition:
             trace.ns = int(acquisition[0] or 0)
@@ -1881,10 +1916,7 @@ class SpectrumCanvas(QWidget):
         # user adjusts scale/offset -- which is what makes those
         # adjustments visible.
         self._y_limits = None
-        # First spectrum dropped becomes the selection, so the wheel and
-        # y-scale controls work immediately without an extra click.
-        if self._selected_index is None:
-            self._selected_index = index
+        self._select_added(selected, index)
         self._redraw()
         self._emit_mode_if_changed()
         self.spectrumAdded.emit(label)
@@ -1914,12 +1946,13 @@ class SpectrumCanvas(QWidget):
             ppm_f2=payload["ppm_f2"],
         )
         trace.source_stamp = self._stamps.pop(path, None)
-        index = self._insert_trace(trace, position)
         trace.pulse_program = meta.get("pulse_program", "")
+        trace.drop_order = meta.get("drop_order", self._drops)
+        selected = self.selected_trace()
+        index = self._insert_trace(trace, position)
         trace.nucleus = meta.get("nucleus", "")
         self._y_limits = None
-        if self._selected_index is None:
-            self._selected_index = index
+        self._select_added(selected, index)
         self._redraw()
         self._emit_mode_if_changed()
         self.spectrumAdded.emit(label)

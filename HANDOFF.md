@@ -1182,8 +1182,18 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   stay free of disk access: pulse_program comes from the drop payload; an old
   session's trace without one costs one acqus read, cached in
   `_program_cache`. Pinned by `test_tract_button_check_reads_nothing_from_disk`.
+- **TRACT… must open the experiment the user chose last** (0.9.44): with
+  one selected, adding a second or clicking it in the explorer opened the first
+  again. `_select_added` (canvas) selects a newly
+  added TRACT trace by `drop_order`, never by load order; other spectra still
+  leave the first one selected. `_tract_from_explorer` remembers the last click;
+  `rowPressed` also fires on the row that is already selected, otherwise there
+  is no way back to it.
+- **Always say which experiment it is**: sample/expno in the figure title and in
+  the first summary line. tract_core's own title is the sample only; do not go
+  back to it.
 - **Menu check is cheap**: `_sync_tract_action` runs on every File menu open.
-  Canvas selection first (pulse_program from the drop payload; acqus only if
+  Canvas selection first, unless the explorer was clicked last (pulse_program from the drop payload; acqus only if
   it is empty), then a SINGLE explorer selection -- counted without touching
   disk (`_single_selected_dataset`, not `_selected_expnos`, which stats an
   acqus per row). Pinned by `test_menu_check_never_touches_disk_for_a_multi_selection`.

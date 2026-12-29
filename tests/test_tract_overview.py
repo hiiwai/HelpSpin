@@ -118,7 +118,7 @@ def test_saved_overview_is_the_figure_of_the_standalone_tool(qtbot, panel, gb1, 
     FigureCanvasAgg(fig)
     nodes = tuple(tp._floats(panel.ed_nodes.text())[0])
     ref.plot_result(ref.analyse(data, ref.Settings(mode=mode, baseline_ppm=nodes)),
-                    fig=fig, title=gb1.parent.name)       # the title tract_gui gave it
+                    fig=fig, title=f"{gb1.parent.name}/{gb1.name}")
     if mode == "region":
         panel.cb_mode.setCurrentIndex(1)
         qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
@@ -482,7 +482,8 @@ def test_a_400_mhz_experiment_with_few_delays(qtbot, tmp_path, pulprog):
     assert widget.error == "" and widget.overview.has_content()
     assert "400.23 MHz" in widget.summary.text()
     title = widget.decay_plot.axes.get_title()
-    assert title.startswith("GB1_salt\n298 K, 400 MHz, NS 32 — τc = ")
+    assert title.startswith(
+        f"GB1_salt/{widget.data.folder.name}\n298 K, 400 MHz, NS 32 — τc = ")
     svg = widget.save_image(tmp_path / "f.svg").read_text(encoding="utf-8")
     assert "298 K, 400 MHz, NS 32" in svg
     assert "1st of pair (fast)" in svg and "2nd of pair (slow)" in svg
@@ -570,7 +571,8 @@ def test_an_experiment_without_ns_or_temperature_still_plots(qtbot, tmp_path):
     widget.load(folder)
     qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
     assert widget.error == "" and widget.notes.text() == ""
-    assert widget.decay_plot.axes.get_title().startswith("old\n600 MHz — τc = ")
+    assert widget.decay_plot.axes.get_title().startswith(
+        f"old/{widget.data.folder.name}\n600 MHz — τc = ")
     widget.shutdown()
 
 

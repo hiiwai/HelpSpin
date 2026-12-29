@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
+
+### Fixed: which TRACT experiment is shown
+
+Reported on 0.9.43: "your app does not say which data". Two experiments of one
+sample had the same figure title, so they could only be told apart by
+temperature, field and NS.
+
+Found while checking that: with one TRACT experiment on the plot, adding a
+second one left the first selected, and TRACT… analysed the first again.
+Clicking the second in the explorer did not help either.
+
+- **A TRACT experiment added to the plot is now the selected one**, in the
+  Loaded spectra list too. Of several dropped together, the last. Other spectra
+  behave as before: the first one stays selected.
+- **TRACT… opens what was clicked last**: a spectrum in Loaded spectra or an
+  experiment in the explorer. Before, the plot always won.
+- **The experiment number is back in the figure title**
+  ("GB1/12"). 0.9.42 lost it: the standalone tool writes only the
+  sample name, so two experiments of one sample looked the same.
+- **The first bold line of the window names the experiment** with its
+  temperature, field and NS, wherever the settings are scrolled to.
+
+No change to the calculation.
+
+1923 tests (8 new).
+
 ## 0.9.43 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Added: how it was measured, in the TRACT figure

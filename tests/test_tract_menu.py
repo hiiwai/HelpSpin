@@ -247,6 +247,108 @@ def test_tract_window_closes_with_the_main_window(qtbot, window):
     assert not panel.isVisible() and panel._closing
 
 
+# -- which experiment opens (0.9.44) ------------------------------------------------
+#
+# Reported on 0.9.43: "your app does not say which data". Two experiments of one
+# sample looked the same in the figure; and with one on the plot, adding a second
+# and pressing TRACT… opened the first again.
+
+def _experiment(tmp_path, expno, kelvin, sample="GB1"):
+    folder = make_tract(tmp_path / sample / str(expno))["folder"]
+    acqus = folder / "acqus"
+    lines = [f"##$TE= {kelvin}" if line.startswith("##$TE=") else line
+             for line in acqus.read_text().splitlines()]
+    acqus.write_text("\n".join(lines) + "\n")
+    return folder
+
+
+def _press_tract(qtbot, window):
+    window._tract_toolbar_action.trigger()
+    panel = window._tract_panel
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    return panel
+
+
+def test_adding_a_second_tract_experiment_opens_that_one(qtbot, window, tmp_path):
+    first, second = _experiment(tmp_path, 11, 298.0), _experiment(tmp_path, 12, 284.0)
+    _plot(window, first, "tractf3gpphwg")
+    panel = _press_tract(qtbot, window)
+    title = panel.decay_plot.axes.get_title()
+    assert title.startswith("GB1/11\n298 K, 600 MHz")
+    _plot(window, second, "tractf3gpphwg")                  # nothing clicked
+    assert window._spectrum_list._list.currentRow() == 1    # and the list says so
+    panel = _press_tract(qtbot, window)
+    assert panel.data.folder == second
+    title = panel.decay_plot.axes.get_title()
+    assert title.startswith("GB1/12\n284 K, 600 MHz")
+    assert panel.summary.text().startswith("GB1/12    284 K, 600 MHz")
+    window._spectrum_list._list.setCurrentRow(0)            # back to the first
+    assert _press_tract(qtbot, window).data.folder == first
+    assert panel.summary.text().startswith("GB1/11    298 K, 600 MHz")
+
+
+def _drop(window, path, program, position, order):
+    canvas = window._canvas
+    canvas._pending_meta[path] = {"pulse_program": program, "position": position,
+                                  "drop_order": order}
+    canvas._on_loaded(path, np.linspace(12.0, -1.0, 64), np.random.rand(64), path.name)
+
+
+@pytest.mark.parametrize("arrival", [(0, 1, 2), (2, 1, 0), (1, 2, 0), (2, 0, 1)])
+def test_dropped_together_selects_the_last_whatever_loads_first(window, tmp_path,
+                                                                arrival):
+    paths = [tmp_path / "s" / n for n in ("11", "12", "13")]
+    for i in arrival:
+        _drop(window, paths[i], "tractf3gpphwg", i, i + 1)
+    canvas = window._canvas
+    assert [t.path for t in canvas.traces] == paths
+    assert canvas.selected_trace().path == paths[2]
+
+
+def test_the_newest_drop_wins_after_spectra_were_removed(window, tmp_path):
+    paths = [tmp_path / "s" / n for n in ("11", "12", "13", "14")]
+    for i in range(3):
+        _drop(window, paths[i], "tractf3gpphwg", i, i + 1)
+    window._canvas.remove_trace(paths[0])
+    window._canvas.remove_trace(paths[1])
+    window._canvas.select_trace(0)
+    _drop(window, paths[3], "tractf3gpphwg", 1, 4)
+    assert window._canvas.selected_trace().path == paths[3]
+
+
+def test_other_spectra_keep_the_first_one_selected(window, tmp_path):
+    for i, name in enumerate(("1", "2", "3")):
+        _drop(window, tmp_path / "s" / name, "zgesgp", i, i + 1)
+        assert window._canvas.selected_index() == 0
+    _drop(window, tmp_path / "s" / "11", "tractf3gpphwg", 3, 4)
+    assert window._canvas.selected_index() == 3
+    _drop(window, tmp_path / "s" / "5", "zgesgp", 4, 5)
+    assert window._canvas.selected_trace().path.name == "11"
+    _drop(window, tmp_path / "s" / "0", "zgesgp", -1, 6)          # inserted ahead
+    assert window._canvas.selected_trace().path.name == "11"
+
+
+def test_the_place_clicked_last_decides(qtbot, window, tmp_path, monkeypatch):
+    first, second = _experiment(tmp_path, 11, 298.0), _experiment(tmp_path, 12, 284.0)
+    other = make_tract(tmp_path / "s" / "9", pulprog="zgesgp")["folder"]
+    chosen = [second]
+    monkeypatch.setattr(window._browser, "selected_source_indexes",
+                        lambda: [_Index(p) for p in chosen])
+    _plot(window, first, "tractf3gpphwg")
+    assert window._tract_target() == first            # nothing clicked since the drop
+    window._browser.tree.pressed.emit(window._browser.tree.rootIndex())
+    assert window._tract_target() == second
+    assert _press_tract(qtbot, window).data.folder == second
+    row = window._spectrum_list._list
+    row.itemPressed.emit(row.item(0))                 # already the selected row
+    assert window._tract_target() == first
+    window._browser.tree.pressed.emit(window._browser.tree.rootIndex())
+    chosen[:] = [other]                               # not TRACT: the plot's stays
+    assert window._tract_target() == first
+    chosen[:] = [first, second]                       # ambiguous: not guessed
+    assert window._tract_target() == first
+
+
 def test_start_up_does_not_import_the_tract_code(tmp_path):
     """Opening HelSpin must cost what it did before: the TRACT window, its
     analysis and scipy.optimize load only when File -> TRACT… is used."""

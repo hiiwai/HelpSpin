@@ -88,7 +88,7 @@ from .cest_panel import (
 )
 from .dataset_model import MIME_DATASET
 from .figure_export import copy_figure_to_clipboard, save_figure
-from .tract_figure import add_labels, pair_names, plot_result
+from .tract_figure import add_labels, conditions, pair_names, plot_result
 
 NO_DATA_HINT = (
     "No TRACT experiment loaded. Select a TRACT (tractf3gpphwg) spectrum on the "
@@ -1025,7 +1025,11 @@ class TractPanel(QWidget):
         st = r.settings
         # The model used is stated with the result, and every run is stamped,
         # so a recalculation is visible even when the numbers stay the same.
+        # The experiment comes first: two experiments of one sample differ only
+        # in their number, and Data -> Folder can be scrolled out of sight.
         self.summary.setText(
+            f"{dataset_name(self.data.folder)}    "
+            f"{conditions(self.data, r.field_mhz)}\n"
             f"τc = {t:.2f} ± {e:.2f} ns (S² {s2})    η {r.eta:.2f} s⁻¹    "
             f"R(1st) {r.fit_a.rate:.2f} ± {r.fit_a.rate_err:.2f}, "
             f"R(2nd) {r.fit_b.rate:.2f} ± {r.fit_b.rate_err:.2f} s⁻¹\n"
@@ -1082,7 +1086,7 @@ class TractPanel(QWidget):
                 and canvas.drawn[1] == key:
             view = spectra.axes.get_xlim(), spectra.axes.get_ylim()
         try:
-            plot_result(r, canvas.figure, title=self.data.folder.parent.name)
+            plot_result(r, canvas.figure, title=dataset_name(self.data.folder))
             add_labels(canvas.figure, r, self.data)
         except Exception:
             canvas.clear()
