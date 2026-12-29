@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.41
+Version 0.9.42
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -891,6 +891,7 @@ decays and the per-peak table.
 
 The Overview is saved and copied as one figure, always 12 × 4.6 inches
 whatever the window size, so figures of different experiments have the same
-layout — the figure the standalone tract_core tool made. Your zoom and markers
-are kept. To save one half, right-click it and choose **Save this panel
+layout. It is drawn by the standalone tool's own code, so it is the same figure
+tract_core and tract_gui made, with the sample name as its title. Your zoom and
+markers are kept. To save one half, right-click it and choose **Save this panel
 only…** or **Copy this panel only** (6 × 4.6 inches).

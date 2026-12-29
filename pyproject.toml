@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "helspin"
-version = "0.9.41"
+version = "0.9.42"
 description = "Compare Bruker NMR spectra and build publication figures"
 requires-python = ">=3.11"
 authors = [{ name = "H. Iw-ai" }]
@@ -80,3 +80,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# The standalone tool's drawing code, kept line for line.
+"helspin/ui/tract_figure.py" = ["E501"]

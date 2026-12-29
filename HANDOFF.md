@@ -1131,8 +1131,16 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   `decay_plot` / `stack_plot` are `_OverviewPanel`s on it with the same tools
   as a `_Plot` (`_PlotTools` in cest_panel.py: crosshair, markers, wheel, pan).
   Saved and copied through `export()`: fixed 12 x 4.6 in, margins laid out
-  once at 100 dpi from matplotlib's defaults, exactly as tract_core's
-  plot_result -- `tests/test_tract_overview.py` compares the pixels with it.
+  once at 100 dpi from matplotlib's defaults, exactly as tract_core did.
+- **The Overview is drawn by tract_core's own `plot_result`** (0.9.42,
+  `ui/tract_figure.py`, copied line for line; requested: "I want to have the
+  exact code back"). Do not restyle or rewrite it. Labels asked for later go in
+  as an explicit, separate step, not into that function.
+  `tests/test_tract_overview.py` compares the source and the pixels with
+  `tests/tract_reference_core.py`. It makes new axes at every call, so
+  `_OverviewCanvas.attach()` re-binds the panels (markers move over), turns the
+  tight layout back on (Figure.tight_layout() switches it off) and ties the
+  delay labels to the frame's edge.
   This is the one exception to "saved exactly as displayed".
 - Nothing in one panel may be drawn outside its frame at a DATA position: it
   lands on the neighbour when zoomed. Delay labels use an axes x and

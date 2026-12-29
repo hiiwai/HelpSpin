@@ -20,8 +20,9 @@ redraws every plot, the table and the report (0.9.40).
 Plots have the same right-click menu as the CEST panel: Save image, Copy image
 and markers.
 
-The Overview is ONE figure with two panels (0.9.41), as tract_core drew it:
-the decays and the spectra are saved and copied together, 12 x 4.6 in.
+The Overview is ONE figure with two panels (0.9.41), drawn by the standalone
+tool's own plot_result (tract_figure.py, 0.9.42): the decays and the spectra
+are saved and copied together, 12 x 4.6 in.
 """
 
 from __future__ import annotations
@@ -85,6 +86,7 @@ from .cest_panel import (
 )
 from .dataset_model import MIME_DATASET
 from .figure_export import copy_figure_to_clipboard, save_figure
+from .tract_figure import plot_result
 
 NO_DATA_HINT = (
     "No TRACT experiment loaded. Select a TRACT (tractf3gpphwg) spectrum on the "
@@ -211,6 +213,16 @@ class _OverviewPanel(_PlotTools, QObject):
         self.axes = axes
         self._init_tools(wheel_zoom)
 
+    def attach(self, axes) -> None:
+        """Work on newly drawn axes; the markers move over to them."""
+        if self._pan is not None:              # redrawn in the middle of a drag
+            self._pan = None
+            self.unsetCursor()
+        self.axes = axes
+        self._crosshair = []                   # they went with the old axes
+        self._marker_artists = []
+        self.draw_markers()
+
     @property
     def figure(self):
         return self.canvas.figure
@@ -271,6 +283,44 @@ class _OverviewCanvas(FigureCanvasQTAgg):
         self.panels: tuple[_OverviewPanel, ...] = ()
         self.panels = (_OverviewPanel(self, left),
                        _OverviewPanel(self, right, wheel_zoom=True))
+        self.drawn: tuple | None = None        # what is drawn; see _draw_overview
+
+    def attach(self) -> None:
+        """Take over a figure plot_result has just drawn.
+
+        plot_result makes new axes every time. Nothing it drew is moved here;
+        this only keeps it right when the window is resized or zoomed.
+        """
+        # Figure.tight_layout() leaves the figure without a layout engine, so
+        # the margins would not follow the window size any more.
+        self.figure.set_layout_engine("tight")
+        left, right = self.figure.axes
+        # The delay labels sit at a fixed ppm: zoomed in, they were drawn over
+        # the decay panel. Same place, but tied to the frame's left edge.
+        x0, x1 = right.get_xlim()
+        for label in right.texts:
+            label.set_x((label.get_position()[0] - x0) / (x1 - x0))
+            label.set_transform(right.get_yaxis_transform())
+            label.set_clip_on(True)
+        # A very long sample name would run into the other panel's title.
+        longest = max(len(line) for line in left.get_title().split("\n"))
+        if longest > 50:
+            left.title.set_fontsize(max(5.0, 10.0 * 50 / longest))
+        for panel, axes in zip(self.panels, (left, right), strict=True):
+            panel.attach(axes)
+
+    def clear(self) -> None:
+        """Two empty frames, also after a drawing that failed half way."""
+        self.drawn = None
+        self.figure.clear()
+        axes = self.figure.subplots(1, 2)
+        self.figure.set_layout_engine("tight")
+        for panel, ax in zip(self.panels, axes, strict=True):
+            panel.attach(ax)
+
+    def set_marker_style(self, style: dict) -> None:
+        for panel in self.panels:
+            panel.set_marker_style(style)
 
     def panel_at(self, pos) -> _OverviewPanel:
         """The panel under a widget position; between them, the nearer one."""
@@ -594,8 +644,8 @@ class TractPanel(QWidget):
         self.sliding_plot.y_format = "{:.2f}"
         for p in (self.stack_plot, self.short_plot, self.long_plot):
             p.y_format = "{:.3g}"
-        self._plots = (self.decay_plot, self.stack_plot, self.short_plot,
-                       self.long_plot, self.sliding_plot)
+        self._plots = (self.overview, self.short_plot, self.long_plot,
+                       self.sliding_plot)
         self.overview.customContextMenuRequested.connect(
             lambda pos: self._on_plot_menu(self.overview.panel_at(pos), pos))
         for plot in (self.short_plot, self.long_plot, self.sliding_plot):
@@ -624,7 +674,7 @@ class TractPanel(QWidget):
         self.tabs.addTab(self.table, "Per peak")
         self.tabs.addTab(self.sliding_plot, "Sliding window")
         self.tabs.addTab(self.report, "Report")
-        self._tab_plots = {0: (self.decay_plot, self.stack_plot),
+        self._tab_plots = {0: (self.overview,),
                            1: (self.short_plot, self.long_plot),
                            3: (self.sliding_plot,)}
         self.tabs.currentChanged.connect(self._draw_stale)
@@ -932,9 +982,9 @@ class TractPanel(QWidget):
         self.notes.setText("\n".join(list(r.messages) + list(self._setting_notes)))
         self._fill_table()
         self.report.setPlainText(report_text(self.data, r))
-        changed = {self.decay_plot, self.sliding_plot}
+        changed = {self.overview, self.sliding_plot}
         if not physics_only:
-            changed |= {self.stack_plot, self.short_plot, self.long_plot}
+            changed |= {self.short_plot, self.long_plot}
         self._stale |= changed
         self._draw_stale()
 
@@ -957,7 +1007,7 @@ class TractPanel(QWidget):
         self._draw_stale()
 
     def _draw(self, plot) -> None:
-        {self.decay_plot: self._draw_decays, self.stack_plot: self._draw_stack,
+        {self.overview: self._draw_overview,
          self.short_plot: lambda: self._draw_extreme(self.short_plot, 0),
          self.long_plot: lambda: self._draw_extreme(self.long_plot, -1),
          self.sliding_plot: self._draw_sliding}[plot]()
@@ -970,32 +1020,25 @@ class TractPanel(QWidget):
         self.table.setRowCount(0)
         self.report.clear()
 
-    def _draw_decays(self) -> None:
-        r, plot = self.result, self.decay_plot
-        plot.clear()
-        ax = plot.axes
-        d = r.delays
-        tt = np.linspace(0, d.max(), 200)
-        ax.plot(d * 1e3, r.fit_a.norm, "o", color=RED,
-                label=f"1st of pair: R = {r.fit_a.rate:.1f} ± "
-                      f"{r.fit_a.rate_err:.1f} s$^{{-1}}$")
-        ax.plot(d * 1e3, r.fit_b.norm, "s", color=BLUE,
-                label=f"2nd of pair: R = {r.fit_b.rate:.1f} ± "
-                      f"{r.fit_b.rate_err:.1f} s$^{{-1}}$")
-        ax.plot(tt * 1e3, r.fit_a.amp * np.exp(-r.fit_a.rate * tt), "-", color=RED)
-        ax.plot(tt * 1e3, r.fit_b.amp * np.exp(-r.fit_b.rate * tt), "-", color=BLUE)
-        ax.axhline(0, color="k", lw=0.5)
-        ax.set_xlabel("relaxation delay (ms)")
-        ax.set_ylabel("I / I(first delay)")
-        s2 = r.main_s2
-        tc, err, _ = r.tau_c[s2]
-        name = dataset_name(self.data.folder)
-        # A very long sample name would run into the other panel's title.
-        ax.set_title(f"{name}\nτc = {tc:.2f} ± {err:.2f} ns "
-                     f"(S² {s2}, CSA {r.settings.csa_ppm:g} ppm)",
-                     fontsize=max(5.0, min(10.0, 10.0 * 50 / len(name))))
-        ax.legend(fontsize=9, loc="upper right")
-        plot.draw_markers()
+    def _draw_overview(self) -> None:
+        """The Overview, drawn by the standalone tool's own plot_result."""
+        r, canvas, spectra = self.result, self.overview, self.stack_plot
+        # Only the tau_c model changed: same spectra, so keep the zoom.
+        key = r.settings.integration_key(self.data)
+        view = None
+        if canvas.drawn is not None and canvas.drawn[0] is r.spec_a \
+                and canvas.drawn[1] == key:
+            view = spectra.axes.get_xlim(), spectra.axes.get_ylim()
+        try:
+            plot_result(r, canvas.figure, title=self.data.folder.parent.name)
+        except Exception:
+            canvas.clear()
+            raise
+        canvas.attach()
+        canvas.drawn = (r.spec_a, key)
+        if view is not None:
+            spectra.axes.set_xlim(view[0])
+            spectra.axes.set_ylim(view[1])
 
     def _ppm_view(self, extra_low=2.0, extra_high=0.5):
         st, ppm = self.result.settings, self.result.ppm
@@ -1012,35 +1055,6 @@ class TractPanel(QWidget):
             ax.axvspan(min(st.lo, st.hi), max(st.lo, st.hi), color="0.93", zorder=0)
             for x in st.baseline_ppm:
                 ax.axvline(x, color="g", lw=0.6, ls=":")
-
-    def _draw_stack(self) -> None:
-        r, plot = self.result, self.stack_plot
-        plot.clear()
-        ax = plot.axes
-        ppm, m = r.ppm, self._ppm_view()
-        if not m.any():
-            m = np.ones_like(ppm, bool)
-        top = max(r.spec_a[0][m].max(), r.spec_b[0][m].max())
-        top = top if top > 0 else 1.0
-        n = len(r.delays)
-        rows = sorted(set(np.linspace(0, n - 1, min(5, n)).round().astype(int)))
-        for k, i in enumerate(rows):
-            off = k * 0.8 * top
-            ax.plot(ppm[m], r.spec_a[i][m] + off, color=RED, lw=0.6)
-            ax.plot(ppm[m], r.spec_b[i][m] + off, color=BLUE, lw=0.6)
-            # At the left edge of the frame, also after zooming or panning in
-            # x (a label fixed at its ppm slid over the decay panel), and
-            # never outside the frame.
-            ax.text(0.05 / np.ptp(ppm[m]), off + 0.15 * top,
-                    f"{r.delays[i]*1e3:g} ms", fontsize=8, clip_on=True,
-                    transform=ax.get_yaxis_transform())
-        self._shade(ax)
-        ax.set_xlim(ppm[m].max(), ppm[m].min())
-        ax.set_ylim(-0.4 * top, (len(rows) - 1) * 0.8 * top + 1.4 * top)
-        ax.set_yticks([])
-        ax.set_xlabel("¹H (ppm)")
-        ax.set_title("1st (red) / 2nd (blue) of pair", fontsize=10)
-        plot.draw_markers()
 
     def _draw_extreme(self, plot, i: int) -> None:
         r = self.result
@@ -1158,10 +1172,10 @@ class TractPanel(QWidget):
 
     def _ensure_drawn(self, plot) -> None:
         """A plot on a tab never opened is still stale: draw it before export."""
-        for part in (self.overview.panels if plot is self.overview else (plot,)):
-            if part in self._stale and self.result is not None:
-                self._stale.discard(part)
-                self._draw(part)
+        plot = self.overview if plot in self.overview.panels else plot
+        if plot in self._stale and self.result is not None:
+            self._stale.discard(plot)
+            self._draw(plot)
 
     def _copy_image(self, plot=None) -> None:
         try:

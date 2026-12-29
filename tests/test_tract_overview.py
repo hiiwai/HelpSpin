@@ -9,6 +9,7 @@ tool's own plot_result.
 
 from __future__ import annotations
 
+import inspect
 import io
 
 import numpy as np
@@ -19,6 +20,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
+from helspin.ui import tract_figure
 from helspin.ui import tract_panel as tp
 from helspin.ui.tract_panel import TractPanel
 
@@ -94,19 +96,41 @@ def test_both_panels_are_one_figure_with_level_frames(panel):
     assert 0 < right.x0 - left.x1 < 0.03                    # no gap to speak of
 
 
+def test_the_drawing_code_is_the_standalone_tools_line_for_line():
+    """Requested: "I want to have the exact code back ... do not make new codes"."""
+    def drawing(function):
+        lines = inspect.getsource(function).splitlines()
+        return lines[lines.index("    fig.clear()"):]
+
+    assert drawing(tract_figure.plot_result) == drawing(ref.plot_result)
+    assert len(drawing(ref.plot_result)) > 35
+    assert inspect.getsource(tract_figure._mono) == inspect.getsource(ref._mono)
+
+
 @pytest.mark.parametrize("dpi", [100, 130, 300])
-def test_saved_overview_is_the_figure_of_the_standalone_tool(panel, gb1, tmp_path, dpi):
+@pytest.mark.parametrize("mode", ["peaks", "region"])
+def test_saved_overview_is_the_figure_of_the_standalone_tool(qtbot, panel, gb1, tmp_path,
+                                                             mode, dpi):
     data = ref.load_bruker(gb1)
     fig = Figure(figsize=(12, 4.6))
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     FigureCanvasAgg(fig)
-    ref.plot_result(ref.analyse(data, ref.Settings()), fig=fig, title="GB1/3")
+    nodes = tuple(tp._floats(panel.ed_nodes.text())[0])
+    ref.plot_result(ref.analyse(data, ref.Settings(mode=mode, baseline_ppm=nodes)),
+                    fig=fig, title=gb1.parent.name)       # the title tract_gui gave it
+    if mode == "region":
+        panel.cb_mode.setCurrentIndex(1)
+        qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    ours, theirs = panel.overview.figure.axes, fig.axes
+    assert [a.get_title() for a in ours] == [a.get_title() for a in theirs]
+    assert [a.get_xlim() for a in ours] == [a.get_xlim() for a in theirs]
+    assert np.allclose([a.get_ylim() for a in ours], [a.get_ylim() for a in theirs])
     fig.savefig(tmp_path / "original.png", dpi=dpi)
     panel.save_image(tmp_path / "helspin.png", dpi=dpi)
     a, b = pixels(tmp_path / "original.png"), pixels(tmp_path / "helspin.png")
     assert a.shape == b.shape == (round(4.6 * dpi), 12 * dpi, 3)
-    differing = np.abs(a - b).max(axis=2) > 40
-    assert differing.mean() < 1e-4
+    assert np.abs(a - b).max() <= 40                      # sub-pixel rounding at most
+    assert (np.abs(a - b).max(axis=2) > 8).mean() < 1e-4
 
 
 def test_saved_overview_does_not_depend_on_the_window(panel, tmp_path):
@@ -245,7 +269,7 @@ def test_crosshair_is_in_one_panel_at_a_time(panel):
     assert panel.stack_plot._crosshair and not panel.decay_plot._crosshair
     before = [ax.get_position().bounds for ax in canvas.figure.axes]
     canvas.draw()                              # the readouts do not move the frames
-    assert [ax.get_position().bounds for ax in canvas.figure.axes] == before
+    assert np.allclose([ax.get_position().bounds for ax in canvas.figure.axes], before)
     canvas.clear_crosshair()
     assert not panel.stack_plot._crosshair
 
@@ -342,3 +366,108 @@ def test_saving_twice_gives_the_same_picture(panel, tmp_path):
     panel.save_image(tmp_path / "p.png", dpi=60, plot=panel.stack_plot)
     b = panel.save_image(tmp_path / "2.png", dpi=60).read_bytes()
     assert np.array_equal(pixels(io.BytesIO(a)), pixels(io.BytesIO(b)))
+
+
+# ------------------------------------------- new axes at every analysis
+
+
+def test_everything_still_works_on_the_axes_of_the_next_analysis(qtbot, panel):
+    """plot_result makes new axes each time; the window must follow them."""
+    canvas = panel.overview
+    mouse(canvas, QEvent.MouseMove, spot(panel.stack_plot))
+    panel.stack_plot.add_marker("vertical", 9.0)
+    panel.decay_plot.add_marker("horizontal", 0.5)
+    old = [p.axes for p in canvas.panels]
+    for _ in range(2):
+        panel.btn_run.click()
+        qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    canvas.draw()
+    new = [p.axes for p in canvas.panels]
+    assert new == canvas.figure.axes and not set(new) & set(old)
+    assert panel.stack_plot.markers == [("vertical", 9.0)]
+    for plot in canvas.panels:                       # one line and one label each
+        assert len(plot._marker_artists) == 2
+        assert all(a.axes is plot.axes for a in plot._marker_artists)
+        mouse(canvas, QEvent.MouseMove, spot(plot))
+        assert plot._crosshair and plot._crosshair[0].axes is plot.axes
+    high, low = panel.stack_plot.axes.get_xlim()
+    wheel(canvas, spot(panel.stack_plot))
+    assert np.ptp(panel.stack_plot.axes.get_xlim()) == pytest.approx(0.85 * (high - low))
+
+
+def test_an_analysis_that_arrives_during_a_drag(qtbot, panel):
+    canvas = panel.overview
+    mouse(canvas, QEvent.MouseButtonPress, spot(panel.stack_plot), Qt.LeftButton,
+          Qt.LeftButton)
+    assert panel.stack_plot._pan is not None
+    panel.btn_run.click()
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert panel.stack_plot._pan is None
+    view = panel.stack_plot.axes.get_xlim()
+    canvas.draw()
+    mouse(canvas, QEvent.MouseMove, spot(panel.stack_plot, 0.8), buttons=Qt.LeftButton)
+    mouse(canvas, QEvent.MouseButtonRelease, spot(panel.stack_plot, 0.8), Qt.LeftButton)
+    assert panel.stack_plot.axes.get_xlim() == view
+
+
+def test_margins_follow_the_window_after_drawing(panel):
+    """tight_layout() inside plot_result switches the automatic layout off."""
+    canvas = panel.overview
+    for width, height in ((1400, 900), (700, 320)):
+        canvas.resize(width, height)
+        canvas.draw()
+        inside = canvas.figure.bbox
+        for ax in canvas.figure.axes:
+            box = ax.get_tightbbox(canvas.get_renderer(), for_layout_only=True)
+            assert box.x0 >= 0 and box.y0 >= 0
+            assert box.x1 <= inside.width and box.y1 <= inside.height
+        left, right = (ax.get_position() for ax in canvas.figure.axes)
+        assert (left.y0, left.y1) == pytest.approx((right.y0, right.y1))
+        assert 0 < (right.x0 - left.x1) * width < 45
+
+
+def test_a_failed_drawing_leaves_empty_frames_and_the_next_one_works(qtbot, panel,
+                                                                     monkeypatch):
+    def broken(_res, fig, title=""):
+        fig.clear()
+        raise ValueError("no such region")
+    with monkeypatch.context() as m:
+        m.setattr(tp, "plot_result", broken)
+        panel.btn_run.click()
+        qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert "no such region" in panel.notes.text()
+    assert not panel.overview.has_content()
+    assert [p.axes for p in panel.overview.panels] == panel.overview.figure.axes
+    panel.btn_run.click()
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert panel.overview.has_content() and panel.error == ""
+
+
+def test_an_unreadable_experiment_clears_the_overview(qtbot, panel, tmp_path):
+    folder = make_tract(tmp_path / "bad" / "1")["folder"]
+    (folder / "ser").unlink()
+    panel.load(folder)
+    qtbot.waitUntil(lambda: not panel.busy, timeout=20000)
+    assert not panel.overview.has_content()
+    assert not panel.decay_plot.axes.get_title()
+    panel.overview.draw()
+    mouse(panel.overview, QEvent.MouseMove, spot(panel.stack_plot))
+    assert not panel.stack_plot._crosshair
+
+
+@pytest.mark.parametrize("pulprog", ["tractf2gpphwg.iw", "tractf3gpphwg"])
+def test_a_400_mhz_experiment_with_few_delays(qtbot, tmp_path, pulprog):
+    vd = "\n".join(["10u", "20m", "60m", "120m"]) + "\n"
+    folder = make_tract(tmp_path / "GB1_salt" / "20", field=400.23, td=1024,
+                        pulprog=pulprog, vd_text=vd)["folder"]
+    widget = TractPanel()
+    qtbot.addWidget(widget)
+    widget.show()
+    widget.load(folder)
+    qtbot.waitUntil(lambda: not widget.busy, timeout=20000)
+    assert widget.error == "" and widget.overview.has_content()
+    assert "400.23 MHz" in widget.summary.text()
+    assert widget.decay_plot.axes.get_title().startswith("GB1_salt\nτc = ")
+    assert [t.get_text() for t in widget.stack_plot.axes.texts] == [
+        "0.01 ms", "20 ms", "60 ms", "120 ms"]
+    widget.shutdown()

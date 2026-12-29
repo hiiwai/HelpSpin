@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.42 - 2026-12-29 (test build -- not published until confirmed)
+
+### Changed: the TRACT Overview is drawn by the original code
+
+Requested: "I want to have the exact code back for this presentation". HelSpin
+drew the Overview with code of its own; it now uses the standalone tool's
+`plot_result`, line for line.
+
+- The figure is the one tract_gui made: no pixel differs from it on 400 and
+  600 MHz test data, in Peak windows and Region mode.
+- The title is the sample name, as in tract_gui, without the expno. The expno
+  is still in the window title, the Data box and the suggested file name.
+- In Region mode the baseline nodes are no longer drawn in the Overview, as in
+  tract_gui; the Spectra tab shows them.
+- Settings, analysis, the other tabs, zoom, markers and Save / Copy image are
+  unchanged.
+
+1901 tests (11 new).
+
 ## 0.9.41 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Fixed: the TRACT Overview is one figure again

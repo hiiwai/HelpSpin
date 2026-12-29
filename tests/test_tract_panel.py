@@ -214,7 +214,7 @@ def test_only_the_visible_tab_is_drawn(qtbot, panel, gb1):
     assert not panel._stale
     panel.cb_preset.setCurrentIndex(panel.preset_keys.index("beta"))
     wait(qtbot, panel)
-    assert panel._stale == {panel.decay_plot, panel.sliding_plot}
+    assert panel._stale == {panel.overview, panel.sliding_plot}
 
 
 def test_hidden_window_draws_on_show(qtbot, panel, gb1):
