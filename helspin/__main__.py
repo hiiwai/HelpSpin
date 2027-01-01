@@ -76,6 +76,12 @@ TRACT_TIP = (
 )
 
 
+PEAKS_TIP = (
+    "Automatic peak picking (MR-Ai) of the selected 2D, or of a 2D or 3D\n"
+    "selected in the explorer, in its own window."
+)
+
+
 def app_icon() -> QIcon:
     """The window / taskbar icon, or an empty QIcon if it is missing.
 
@@ -379,6 +385,8 @@ class MainWindow(QMainWindow):
         self._tract_toolbar_action = toolbar.addAction("TRACT\u2026", self._show_tract)
         self._tract_toolbar_action.setToolTip(TRACT_TIP)
         self._tract_toolbar_action.setVisible(False)
+        self._peaks_action = toolbar.addAction("PP\u2026", self._show_peaks)
+        self._peaks_action.setToolTip(PEAKS_TIP)
         toolbar.addSeparator()
         toolbar.addAction("Preferences\u2026", self._preferences)
         toolbar.addSeparator()
@@ -428,6 +436,7 @@ class MainWindow(QMainWindow):
         self._tract_action.setToolTip(TRACT_TIP)
         file_menu.aboutToShow.connect(self._sync_tract_action)
         self._sync_tract_action()
+        file_menu.addAction("&PP (peak picking)…", self._show_peaks).setToolTip(PEAKS_TIP)
         file_menu.addAction("&Preferences…", self._preferences)
         file_menu.addSeparator()
         file_menu.addAction("&Quit", self.close)
@@ -629,6 +638,40 @@ class MainWindow(QMainWindow):
         panel.show()
         panel.raise_()
         panel.activateWindow()
+
+    def _peaks_target(self):
+        """The spectrum PP… opens: the 2D selected on the plot or the one
+        dataset selected in the explorer, whichever was clicked last."""
+        on_plot = None
+        index, traces = self._canvas.selected_index(), self._canvas.traces
+        if index is not None and 0 <= index < len(traces):
+            trace = traces[index]
+            if trace.is_2d and not trace.is_difference and trace.path is not None:
+                on_plot = Path(trace.path)
+        if on_plot is not None and not self._tract_from_explorer:
+            return on_plot
+        return self._single_selected_dataset() or on_plot
+
+    def _show_peaks(self) -> None:
+        """Open the Peaks window (reused, like TRACT) and pick the selection.
+
+        Imported here so that start-up does not pay for it. The spectrum
+        already open is not read again: its corrections would be lost.
+        """
+        from .ui.peaks_panel import PeaksPanel
+
+        panel = getattr(self, "_peaks_panel", None)
+        if panel is None:
+            # Parented, with the Window flag: see _show_cest.
+            panel = PeaksPanel(self)
+            panel.setWindowFlag(Qt.Window, True)
+            self._peaks_panel = panel
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        target = self._peaks_target()
+        if target is not None and not panel.shows(target):
+            panel.load(target)
 
     def _selected_expnos(self) -> list:
         """Expno paths currently selected in the browser, if any.
@@ -901,6 +944,10 @@ class MainWindow(QMainWindow):
         hidden, so its close handler runs the same path it always does and
         cannot leave the widget parented to a window that is going away.
         """
+        peaks = getattr(self, "_peaks_panel", None)
+        if peaks is not None and not peaks.confirm_close():
+            event.ignore()
+            return
         try:
             if self._explorer_window is not None:
                 self._attach_browser()
@@ -916,6 +963,10 @@ class MainWindow(QMainWindow):
                 tract.shutdown()
                 tract.close()
                 self._tract_panel = None
+            if peaks is not None:
+                peaks.shutdown()
+                peaks.close()
+                self._peaks_panel = None
             self._browser.shutdown()
         finally:
             super().closeEvent(event)

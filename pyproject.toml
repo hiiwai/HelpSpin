@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "helspin"
-version = "0.9.44"
+version = "0.9.45"
 description = "Compare Bruker NMR spectra and build publication figures"
 requires-python = ">=3.11"
 authors = [{ name = "H. Iw-ai" }]
@@ -52,7 +52,7 @@ helspin-gui = "helspin.__main__:main"
 [tool.setuptools.package-data]
 # The icon has to travel with the wheel; without this the installed copy has
 # no resources directory and the app falls back to a blank window icon.
-helspin = ["resources/*.png", "resources/*.txt", "resources/*.ico"]
+helspin = ["resources/*.png", "resources/*.txt", "resources/*.ico", "resources/mrai/*"]
 
 [tool.setuptools.packages.find]
 include = ["helspin*"]

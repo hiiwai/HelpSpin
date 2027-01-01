@@ -1326,6 +1326,23 @@ def cache_dir() -> Path:
     return Path.home() / ".cache" / "helspin"
 
 
+def data_dir() -> Path:
+    """HelSpin's own folder for files that must survive clearing the caches."""
+    base = os.environ.get("HELSPIN_DATA_DIR")
+    if base:
+        return Path(base)
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            return Path(local) / "HelSpin"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "HelSpin"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg and os.path.isabs(xdg):
+        return Path(xdg) / "helspin"
+    return Path.home() / ".local" / "share" / "helspin"
+
+
 def cache_path(root) -> Path:
     """One cache file per root, named by a hash of its path.
 

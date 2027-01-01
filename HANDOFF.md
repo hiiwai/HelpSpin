@@ -1200,3 +1200,36 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
 - **Nothing TRACT-related is imported at start-up** (pinned by
   `test_start_up_does_not_import_the_tract_code`): `_show_tract` imports the
   panel; scipy is imported inside the fit functions, on the worker.
+
+## PP window, peak picking (0.9.45)
+
+Automatic picking with the MR-Ai P3 networks. First step of the 0.10.0 plan
+("2D with pp" on the main plot, shared numbers, I/I0), which reuses everything
+below the window.
+
+- **Layers**: `domain/p3_net.py` (the networks in numpy), `domain/peaks.py`
+  (candidates and 13 measurements each), `domain/peak_ranker.py` (one score from
+  those), `domain/peak_list.py` (formats), `infrastructure/peak_spectrum.py`
+  (Bruker, NMRPipe, XEASY), `services/peak_picking.py` (`Session`: what is shown,
+  corrections, undo), `services/checked_spectra.py`, `ui/peaks_panel.py`.
+- **No TensorFlow**: P3's own README reports it aborting on Apple M-series
+  Macs. `tests/p3_reference.npz` holds outputs of the original models; the numpy
+  version must stay within 1e-5 of them (`tests/test_p3_net.py`).
+- **Why not P3 alone**: its probability is high on solvent ridges and
+  truncation ripples and misses what it was not trained on. The ranker combines
+  it with height, width, the dip to a stronger neighbour and the background.
+  Fitted to 13 spectra of 1SE9, 1T0Y and 2G0Q (BMRB 6128, 6176, 7007). Leaving
+  each protein out, mean average precision: HSQC 0.98 (height alone 0.92), 3D
+  0.80 (height alone 0.61). Worst 3D: 0.63. The shipped one is fitted to all
+  three, so those spectra no longer test it.
+- **P3 was trained on spectra zero-filled once**: `strides_for` thins a
+  spectrum until its lines are 2 and 4 points wide. Skipping this makes every
+  heavily zero-filled spectrum fail.
+- **Learning from a user's corrections**: refitting the 13 numbers to one or two
+  more spectra made the next one slightly WORSE (3D F1 0.750 -> 0.723 and
+  0.727), so nothing learns yet; "Keep as checked" collects material.
+- **ppm**: one step is SW / SI, TopSpin's rule. `AxisCalibration`, used by the
+  plots, spreads SW over SI - 1 steps: up to one point apart at the right edge.
+- **Numbers**: candidates are numbered surest first, so the cut-off slider
+  never renumbers a peak.
+- Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.45 - 2027-01-01 (test build -- not published until confirmed)
+
+### Added: automatic peak picking (PP…)
+
+Requested: "on Helspin need pp module to do", "high quality peak picking system
+originally for 2D but extend to 3D without displaying it".
+
+- **PP…** on the toolbar, next to TRACT…, and in the File menu opens a window that picks the
+  2D selected on the plot, or a processed 2D or 3D selected in the explorer.
+  NMRPipe and XEASY spectra can be opened there too.
+- Picking uses the MR-Ai peak probability networks (MRAi_P3, Jahangiri and
+  Orekhov, MIT licence). They run inside HelSpin; TensorFlow is not needed.
+- Every peak has a score from 0 to 1. A slider sets the least score kept.
+- Corrections by hand: double-click adds a peak, Delete removes, Undo.
+- A 3D is picked the same way and listed in the table, not drawn.
+- Lists are saved for CYANA / XEASY, Sparky, TopSpin, as CSV or as HelSpin's
+  own file. Another list can be laid over the picked one to compare them.
+- "Keep as checked" stores a corrected spectrum for training later. Nothing
+  learns from these yet.
+
+This is the first step of the 0.10.0 peak picking plan: the "2D with pp" mode
+on the main plot, shared peak numbers for titrations and I/I0 come next.
+
+1976 tests (53 new).
+
 ## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Fixed: which TRACT experiment is shown
