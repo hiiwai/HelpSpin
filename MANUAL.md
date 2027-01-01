@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.48
+Version 0.9.49
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -844,6 +844,11 @@ minute for a 3D, and can be stopped.
   spectrum (**Auto**). Move the slider to change it: left gives more peaks,
   including doubtful ones; right gives only the surest. Tick **Auto** to return
   to the value found. It acts at once, and peak numbers do not change.
+- **From contours**, beside Height / noise, sets it by eye: turn the wheel until
+  the map shows no noise, then press it. Peaks lower than the lowest contour are
+  left out. Turning the wheel later does not change the peaks; press it again for
+  that. Least score still applies, so a doubtful peak can stay out although the
+  map shows it. Peaks you added, moved or kept by hand stay. Not for a 3D, which has no map.
 - **Height / noise**, **Sign** and **Leave out** (a range of the direct
   dimension, for example around water) also act at once. Only positive peaks
   are shown unless Sign says otherwise.

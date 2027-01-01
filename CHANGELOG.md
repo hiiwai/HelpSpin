@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.49 - 2027-01-01 (test build -- not published until confirmed)
+
+### Added: Height / noise from the contours on the map
+
+Asked for: "visual noise level by wheel will be consider by Peakpicking ?",
+"okay the next build".
+
+- **From contours**, beside Height / noise in the PP window, sets it to the
+  lowest contour on the map: turn the wheel until the noise is gone, then press
+  it, and peaks below that contour are left out. Turning the wheel afterwards
+  does not change the peaks.
+
 ## 0.9.48 - 2027-01-01 (test build -- not published until confirmed)
 
 ### Added: DEEP Picker as a third peak picking method in the PP window

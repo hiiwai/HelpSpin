@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QToolBar
 import helspin.core.settings as settings_module
 from helspin.__main__ import MainWindow
 from helspin.domain.peak_list import PeakListError, from_json
-from helspin.domain.peaks import PeakError
+from helspin.domain.peaks import PeakError, noise_level
 from helspin.infrastructure import artina_model, deep_picker
 from helspin.services.peak_picking import ARTINA, DEEP, MR_AI, SIMPLE
 from helspin.ui.dataset_model import MIME_DATASET
@@ -93,6 +93,27 @@ def test_controls_act_at_once(loaded):
     loaded.leave_out.setChecked(False)
     loaded.min_snr.setValue(42)
     assert loaded.model.rowCount() == len(PEAKS) - 1
+
+
+def test_height_from_contours_keeps_what_the_map_shows(loaded):
+    trace, noise = loaded.plot.traces[0], noise_level(loaded.spectrum.data)
+    tops = {i: abs(p.height) for i, p in enumerate(loaded.model.peaks.peaks)}
+    shown = []
+    for scale in (1.0, 0.2, 0.1):                      # the wheel, contours higher
+        loaded.plot.set_y_scale(0, scale)
+        before = loaded.min_snr.value()
+        level = loaded.plot.lowest_contour(trace)
+        loaded.btn_contours.click()
+        assert loaded.min_snr.value() == pytest.approx(level / noise, abs=0.11)
+        assert loaded.min_snr.value() > before or scale == 1.0
+        heights = [abs(p.height) for p in loaded.model.peaks.peaks]
+        assert min(heights) >= level
+        assert len(heights) == sum(h >= loaded.min_snr.value() * noise
+                                   for h in tops.values())
+        shown.append(len(heights))
+    assert shown[-1] < shown[0]
+    loaded.plot.set_y_scale(0, 1.0)                    # the list waits for the button
+    assert loaded.model.rowCount() == shown[-1]
 
 
 def test_mouse_select_remove_add(loaded, qtbot):
@@ -658,6 +679,17 @@ def test_contours_are_the_same_in_both(both, qtbot):
     both._undo()                                       # one step back, in both
     _settle(qtbot, both)
     assert canvas.contour_sign() == panel.plot.contour_sign() == "both"
+
+
+def test_height_from_contours_follows_the_wheel_on_the_main_plot(both, qtbot):
+    pp, canvas = both._peaks_panel, both._canvas
+    _wheel(canvas, up=False)
+    _settle(qtbot, both)
+    pp.btn_contours.click()
+    # both hold the same numbers, whoever read the file
+    level = canvas.lowest_contour(canvas.traces[0])
+    assert pp.min_snr.value() * noise_level(pp.spectrum.data) == pytest.approx(
+        level, rel=0.02)
 
 
 def test_changes_made_while_pp_is_closed_are_taken_over(both, qtbot):

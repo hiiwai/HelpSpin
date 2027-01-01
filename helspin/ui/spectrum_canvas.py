@@ -2692,6 +2692,12 @@ class SpectrumCanvas(QWidget):
         negative = sorted(-v for v in ladder if low < -v < high)
         return positive, negative
 
+    def lowest_contour(self, trace) -> float | None:
+        """Height of the contour nearest to zero, as the wheel has left it, in
+        the spectrum's own units; None when nothing reaches a contour."""
+        positive, negative = self.contour_levels_for(trace)
+        return min((abs(v) for v in (*positive, *negative)), default=None)
+
     def contour_colours(self, trace) -> tuple[str, str]:
         """(positive, negative) colours a 2D spectrum is DRAWN in.
 

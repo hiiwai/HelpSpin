@@ -1252,6 +1252,20 @@ below the window.
   never renumbers a peak.
 - Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).
 
+### Roles of the methods (settled by Hideo, 2027-01-01)
+
+**MR-Ai is the main method**, and the one that training is planned for. ARTINA
+and DEEP Picker are there **only for comparison**: used with the models their
+authors released, never retrained. Keep as checked stays off for them.
+
+### From contours (0.9.49)
+
+`PeaksPanel.take_contour_height` takes the height of the lowest contour
+(`SpectrumCanvas.lowest_contour`: Base sigma and the wheel's y_scale included)
+and divides it by PP's own noise. Base sigma cannot be copied: the plot and
+`domain.peaks.noise_level` estimate the noise differently. A button and not a
+link, so that looking around never changes the list.
+
 ### ARTINA (0.9.47)
 
 - **Files**: `domain/artina_net.py` (pp-ResNet in numpy),

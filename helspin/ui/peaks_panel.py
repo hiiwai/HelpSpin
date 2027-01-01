@@ -350,6 +350,15 @@ class PeaksPanel(QWidget):
         row.addWidget(self.auto_cut)
         self.min_snr = _dspin(2, 10000, 5, 1, 1)
         self.min_snr.setToolTip("Peaks lower than this many times the noise are left out")
+        self.btn_contours = QPushButton("From contours")
+        self.btn_contours.setToolTip(
+            "Leave out peaks lower than the lowest contour on the map: turn the wheel\n"
+            "until the noise is gone, then press this. Turning the wheel later does\n"
+            "not change the peaks.")
+        self.btn_contours.clicked.connect(self.take_contour_height)
+        height = QHBoxLayout()
+        height.addWidget(self.min_snr, 1)
+        height.addWidget(self.btn_contours)
         self.signs = QComboBox()
         for text, key in (("Positive", "positive"), ("Negative", "negative"),
                           ("Positive and negative", "both")):
@@ -370,7 +379,7 @@ class PeaksPanel(QWidget):
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Method", self.method)
         form.addRow("Least score", row)
-        form.addRow("Height / noise", self.min_snr)
+        form.addRow("Height / noise", height)
         form.addRow("Sign", self.signs)
         form.addRow(out)
         form.addRow(self.btn_pick)
@@ -889,6 +898,17 @@ class PeaksPanel(QWidget):
             self.session.settings = now
         self._show_list()
 
+    def take_contour_height(self) -> None:
+        """Height / noise becomes that of the lowest contour on the map."""
+        if (self.spectrum is None or self.spectrum.ndim != 2 or not self.plot.traces
+                or not self._noise > 0):
+            return
+        level = self.plot.lowest_contour(self.plot.traces[0])
+        if level is not None:
+            # by height, not by Base sigma: the plot estimates the noise in its
+            # own way. Rounded up, so that no peak below the contour stays.
+            self.min_snr.setValue(math.ceil(10 * level / self._noise - 1e-6) / 10)
+
     def _cut_moved(self, *_args) -> None:
         self.auto_cut.blockSignals(True)
         self.auto_cut.setChecked(False)
@@ -1038,6 +1058,8 @@ class PeaksPanel(QWidget):
         self.cut_text.setText(f"{value:.2f}" if value >= 0.1 else f"{value:.3f}")
         for w in (self.cut, self.auto_cut):
             w.setEnabled(self.method.currentData() in JUDGED)
+        self.btn_contours.setEnabled(self.spectrum is not None
+                                     and self.spectrum.ndim == 2)
         self.btn_pick.setText("Stop" if picking else "Pick peaks")
         self.btn_pick.setEnabled(self.spectrum is not None
                                  or (self._path is not None and not working))
