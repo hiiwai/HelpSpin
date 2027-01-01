@@ -44,3 +44,7 @@ except PackageNotFoundError:
     # `python -m helspin` from a checkout that was never pip-installed). Not
     # an error condition; just no installed-metadata version to report.
     __version__ = _bundled_version() or "0.0.0+unknown"
+
+# Test builds of one version are numbered 0.10.0+build2 (pip replaces one with
+# the next), shown as "0.10.0 build 2".
+VERSION_TEXT = __version__.replace("+build", " build ")

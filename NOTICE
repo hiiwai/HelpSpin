@@ -15,6 +15,7 @@ PySide6 / Qt          LGPL v3 (also available under GPL and commercially)
                       on request from the HelSpin authors.
 
 nmrglue               New BSD (3-clause)
+h5py                  New BSD (3-clause). Binary builds bundle HDF5 (BSD-style).
 numpy                 BSD 3-clause
 scipy                 BSD 3-clause. Binary builds bundle OpenBLAS (BSD
                       3-clause), libgfortran (GPL v3 WITH GCC Runtime Library
@@ -22,6 +23,50 @@ scipy                 BSD 3-clause. Binary builds bundle OpenBLAS (BSD
                       libquadmath (LGPL v2.1, dynamically linked).
 matplotlib            Matplotlib licence (PSF-style, BSD-compatible). Bundles
                       fonts under OFL-1.1 and the BaKoMa font licence.
+
+MRAi_P3               MIT. The trained peak probability networks in
+                      helspin/resources/mrai/p3.npz are converted from it:
+                      https://github.com/Amir-Jahangiri/MRAi_P3
+
+    MIT License
+
+    Copyright (c) 2025 Amir Jahangiri
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+ARTINA                helspin/domain/artina_net.py runs the peak picking network
+                      described by P. Klukowski, R. Riek and P. Guntert, Nat.
+                      Commun. 13, 6151 (2022), whose code is under Apache 2.0
+                      (https://github.com/PiotrKlukowski/ARTINA). The trained
+                      weights are NOT part of HelSpin: nmrtist.org allows
+                      non-commercial use and forbids passing them on. HelSpin
+                      fetches them from there when the user asks for it. Never
+                      add them to this repository or to an installer.
+
+DEEP Picker           GPL v3, and therefore NOT part of HelSpin: no source, no
+                      program, no weights of it are in this repository or in an
+                      installer, and none may be added. When the user asks for
+                      it, HelSpin fetches the source from its authors
+                      (https://github.com/lidawei1975/deep; Li et al., Nat.
+                      Commun. 12, 5229 (2021)) and the Eigen library (MPL 2.0),
+                      compiles it on the user's computer, and runs it as a
+                      separate program that reads and writes files.
 
 Full licence texts are installed alongside each package and can be printed
 with:

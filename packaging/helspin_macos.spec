@@ -63,6 +63,9 @@ datas = [
     (str(RES / "NOTICE.txt"), "helspin/resources"),
     (str(RES / "icon.png"), "helspin/resources"),
     (str(RES / "logo.png"), "helspin/resources"),
+    # The peak picking networks (services/peak_picking.py).
+    (str(RES / "mrai" / "p3.npz"), "helspin/resources/mrai"),
+    (str(RES / "mrai" / "ranker.json"), "helspin/resources/mrai"),
     # Read by helspin/__init__.py: the frozen app's only source of its version.
     (str(VERSION_FILE), "helspin"),
 ]

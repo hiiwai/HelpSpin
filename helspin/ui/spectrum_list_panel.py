@@ -299,6 +299,11 @@ class SpectrumListPanel(QWidget):
         # multiplier and base sigma sat there in 1D, where they mean nothing.
         self.set_mode("1D")
 
+    def add_below_list(self, widget: QWidget) -> None:
+        """Room for the peak lists, between the spectra and their settings."""
+        layout = self.layout()
+        layout.insertWidget(layout.indexOf(self._list) + 1, widget, 2)
+
     # -- syncing from the canvas ---------------------------------------------
 
     def set_traces(self, traces, selected_index: int | None) -> None:

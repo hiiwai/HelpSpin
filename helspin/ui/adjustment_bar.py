@@ -242,6 +242,12 @@ class AdjustmentBar(QWidget):
 
     # -- state -------------------------------------------------------------
 
+    def set_zoom_toggle(self, on: bool) -> None:
+        self._zoom_toggle.setChecked(on)
+
+    def set_y_zoom_toggle(self, on: bool) -> None:
+        self._y_zoom_toggle.setChecked(on)
+
     def set_enabled_for_figure(self, enabled: bool) -> None:
         """Disabled entirely until a figure with a link group exists."""
         for widget in (

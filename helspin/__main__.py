@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -50,7 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import CONTACT_EMAIL, __version__
+from . import CONTACT_EMAIL, VERSION_TEXT, __version__
 from .core.settings import (
     load_data_roots,
     load_display_prefs,
@@ -73,6 +74,13 @@ APP_TITLE = "HelSpin"
 TRACT_TIP = (
     "Rotational correlation time of the selected TRACT (tractf3gpphwg)\n"
     "experiment, in its own window."
+)
+
+
+PEAKS_TIP = (
+    "Automatic peak picking (MR-Ai) of the 2D selected in Loaded spectra, in\n"
+    "its own window. With no 2D on the plot: of the 2D or 3D selected in the\n"
+    "explorer."
 )
 
 
@@ -116,7 +124,7 @@ class _ExplorerWindow(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_TITLE} {__version__}")
+        self.setWindowTitle(f"{APP_TITLE} {VERSION_TEXT}")
         self.setWindowIcon(app_icon())
         self.resize(1000, 640)
 
@@ -279,6 +287,13 @@ class MainWindow(QMainWindow):
         self._spectrum_list.rowPressed.connect(self._on_plot_picked)
         self._spectrum_list.selectionChanged.connect(self._on_plot_picked)
         self._sync_tract_button()
+        self._peaks_followed = None
+        self._peaks_panel = None
+        self._peak_lists = None
+        for signal in (self._canvas.tracesChanged, self._canvas.historyChanged,
+                       self._spectrum_list.selectionChanged):
+            signal.connect(self._sync_peaks_panel)
+            signal.connect(self._sync_peak_lists)
 
         if not self._browser.data_roots():
             self.statusBar().showMessage(
@@ -379,6 +394,8 @@ class MainWindow(QMainWindow):
         self._tract_toolbar_action = toolbar.addAction("TRACT\u2026", self._show_tract)
         self._tract_toolbar_action.setToolTip(TRACT_TIP)
         self._tract_toolbar_action.setVisible(False)
+        self._peaks_action = toolbar.addAction("PP\u2026", self._show_peaks)
+        self._peaks_action.setToolTip(PEAKS_TIP)
         toolbar.addSeparator()
         toolbar.addAction("Preferences\u2026", self._preferences)
         toolbar.addSeparator()
@@ -428,6 +445,7 @@ class MainWindow(QMainWindow):
         self._tract_action.setToolTip(TRACT_TIP)
         file_menu.aboutToShow.connect(self._sync_tract_action)
         self._sync_tract_action()
+        file_menu.addAction("&PP (peak picking)…", self._show_peaks).setToolTip(PEAKS_TIP)
         file_menu.addAction("&Preferences…", self._preferences)
         file_menu.addSeparator()
         file_menu.addAction("&Quit", self.close)
@@ -629,6 +647,208 @@ class MainWindow(QMainWindow):
         panel.show()
         panel.raise_()
         panel.activateWindow()
+
+    def _peaks_target(self):
+        """The spectrum PP… opens: always the one on the plot, as selected in
+        Loaded spectra. The explorer counts only when no 2D is plotted: in
+        0.9.45 a row clicked there last won, and PP showed another spectrum
+        than HelSpin (reported)."""
+        plotted = self._plotted_2d()
+        if plotted:
+            return self._selected_2d() or next(iter(plotted))
+        return self._single_selected_dataset()
+
+    def _plotted_2d(self) -> dict:
+        return {Path(t.path): t.label for t in self._canvas.traces
+                if t.is_2d and not t.is_difference and t.path is not None}
+
+    def _selected_2d(self):
+        index, traces = self._canvas.selected_index(), self._canvas.traces
+        if index is None or not 0 <= index < len(traces) or traces[index].path is None:
+            return None
+        path = Path(traces[index].path)
+        return path if path in self._plotted_2d() else None
+
+    def _sync_peaks_panel(self, *_args) -> None:
+        """An open PP window follows the selection in Loaded spectra."""
+        panel = getattr(self, "_peaks_panel", None)
+        if panel is None or not panel.isVisible():
+            return
+        panel.set_plotted(self._plotted_2d())
+        if not panel.follow.isChecked():
+            return
+        selected = self._selected_2d()
+        # only when the selection moves: redraws must not pull the window away
+        # from a 3D that was opened in it
+        if selected != self._peaks_followed:
+            self._peaks_followed = selected
+            if selected is not None and not panel.shows(selected):
+                panel.load(selected)
+
+    def _on_peak_moving(self, ident: int) -> None:
+        self.statusBar().showMessage(
+            f"Click where peak {ident} belongs. Esc: leave it where it is."
+            if ident else "")
+
+    def _on_peaks_map_shown(self, path) -> None:
+        """A plotted spectrum is drawn in PP from the plot's own copy of it."""
+        index = self._plot_index(path)
+        if index is None or not self._peaks_panel.follow.isChecked():
+            self._peaks_link.join(None)
+            return
+        self._peaks_panel.plot.show_only(replace(self._canvas.traces[index]))
+        self._peaks_link.join(path)
+
+    def _plot_index(self, path):
+        for index, trace in enumerate(self._canvas.traces):
+            if (trace.is_2d and not trace.is_difference and trace.path is not None
+                    and Path(trace.path) == path):
+                return index
+        return None
+
+    # Peaks are corrected in PP only; the plot here shows lists (Peak lists).
+    # True brings back clicks, hp, mp, np, dp on this plot for the list in PP.
+    EDIT_PEAKS_ON_PLOT = False
+
+    def _make_peak_lists(self) -> None:
+        """Peak lists, below Loaded spectra; made with the first 2D so that
+        start-up does not pay for it."""
+        if self._peak_lists is not None:
+            return
+        from .ui.peak_lists import PeakListsPanel
+
+        self._peak_lists = PeakListsPanel()
+        self._peak_lists.target = self._peak_list_target
+        self._peak_lists.changed.connect(self._draw_peak_lists)
+        self._spectrum_list.add_below_list(self._peak_lists)
+        self._sync_peak_lists()
+        self._take_peak_list()                      # picked before it was plotted
+
+    def _peak_list_target(self):
+        """(path, axes) of the 2D that an added list belongs to."""
+        from .domain.peak_list import PeakListError
+        from .infrastructure.peak_spectrum import axes_of_2d
+
+        path = self._selected_2d()
+        if path is None:
+            plotted = list(self._plotted_2d())
+            if len(plotted) != 1:
+                raise PeakListError("Select the spectrum it belongs to in Loaded "
+                                    "spectra first.")
+            path = plotted[0]
+        return path, axes_of_2d(path, self._canvas.traces[
+            self._plot_index(path)].matrix.shape)
+
+    def _sync_peak_lists(self, *_args) -> None:
+        if self._peak_lists is not None:
+            self._peak_lists.set_plotted(self._plotted_2d())
+
+    def _draw_peak_lists(self) -> None:
+        lists = self._peak_lists
+        edited = lists.editing if self.EDIT_PEAKS_ON_PLOT else None
+        self._canvas.set_peak_layers(lists.layers(without=edited))
+
+    def _take_peak_list(self) -> None:
+        """What PP shows now, as a row in Peak lists; the lists of its other
+        methods stay there as they were."""
+        from .services.peak_picking import NAMES
+
+        panel, lists = self._peaks_panel, self._peak_lists
+        if panel is None or panel.path is None:
+            return
+        if self.EDIT_PEAKS_ON_PLOT:
+            self._canvas.set_peak_marks(panel.path, panel.marks())
+            if panel.path != self._peaks_path:
+                self._peaks_path = panel.path
+                self._canvas.set_peak_target(panel.path)
+        if lists is None:
+            return
+        session = panel.session
+        if session is None or session.spectrum.ndim != 2:
+            lists.set_editing(None)
+            return
+        now = panel.model.peaks
+        if lists.editing is not None and lists.editing.peaks is now:
+            return                                  # only the selection changed
+        name = NAMES[session.method]
+        lists.set_editing(lists.put(panel.path, name, name, now, session.spectrum.axes,
+                                    tuple(map(float, session.scale))))
+
+    def _on_follow_main(self, on: bool) -> None:
+        """PP's switch: go along with this window again, or stay as it is."""
+        if not on:
+            self._peaks_link.join(None)
+            return
+        panel = self._peaks_panel
+        panel.range_bar.set_zoom_toggle(self._canvas.zoom_mode())
+        panel.range_bar.set_y_zoom_toggle(self._canvas.y_zoom_mode())
+        self._peaks_followed = selected = self._selected_2d()
+        if selected is not None and not panel.shows(selected):
+            panel.load(selected)
+        elif panel.path in self._plotted_2d():
+            self._peaks_link.join(panel.path)
+
+    def _on_peaks_spectrum_chosen(self, path) -> None:
+        """Chosen in the PP window: select it in Loaded spectra too."""
+        index = self._plot_index(path)
+        if index is not None and self._peaks_panel.follow.isChecked():
+            self._peaks_followed = path
+            self._canvas.select_trace(index)
+            self._sync_spectrum_list()
+
+    def _show_peaks(self) -> None:
+        """Open the Peaks window (reused, like TRACT) and pick the selection.
+
+        Imported here so that start-up does not pay for it. The spectrum
+        already open is not read again: its corrections would be lost.
+        """
+        from .ui.map_link import MapLink
+        from .ui.peaks_panel import PeaksPanel
+
+        panel = getattr(self, "_peaks_panel", None)
+        if panel is None:
+            # Parented, with the Window flag: see _show_cest.
+            panel = PeaksPanel(self)
+            panel.setWindowFlag(Qt.Window, True)
+            self._peaks_panel = panel
+            self._peaks_path = None
+            canvas = self._canvas
+            panel.spectrumChosen.connect(self._on_peaks_spectrum_chosen)
+            panel.marksChanged.connect(self._take_peak_list)
+            panel.hidden.connect(lambda: canvas.set_peak_target(None))
+            self._peaks_link = MapLink(canvas, panel.plot, self)
+            panel.mapShown.connect(self._on_peaks_map_shown)
+            panel.follow.toggled.connect(self._on_follow_main)
+
+            def along(act):
+                return lambda on: act(on) if panel.follow.isChecked() else None
+            for a, b in ((self._adjustment_bar, panel.range_bar),
+                         (panel.range_bar, self._adjustment_bar)):
+                a.zoomModeChanged.connect(along(b.set_zoom_toggle))
+                a.yZoomModeChanged.connect(along(b.set_y_zoom_toggle))
+            panel.range_bar.set_zoom_toggle(canvas.zoom_mode())
+            panel.range_bar.set_y_zoom_toggle(canvas.y_zoom_mode())
+            canvas.peakClicked.connect(lambda _path, n, more: panel.toggle(n, more))
+            canvas.peakWanted.connect(lambda _path, f1, f2: panel.add_at_point(f1, f2))
+            canvas.peakUnwanted.connect(lambda _path, n: panel.remove(n))
+            canvas.peakUndoWanted.connect(panel.undo)
+            canvas.peakMoveWanted.connect(lambda _p, n, *at: panel.move_to_point(n, *at))
+            canvas.peakTopWanted.connect(lambda _path, n: panel.to_top(n))
+            canvas.peakMoving.connect(self._on_peak_moving)
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+        panel.set_plotted(self._plotted_2d())
+        self._peaks_followed = self._selected_2d()
+        if self.EDIT_PEAKS_ON_PLOT:
+            self._canvas.set_peak_target(panel.path)
+        if not panel.follow.isChecked() and panel.path is not None:
+            return
+        if panel.path in self._plotted_2d():           # changed while PP was closed
+            self._peaks_link.join(panel.path)
+        target = self._peaks_target()
+        if target is not None and not panel.shows(target):
+            panel.load(target)
 
     def _selected_expnos(self) -> list:
         """Expno paths currently selected in the browser, if any.
@@ -901,6 +1121,10 @@ class MainWindow(QMainWindow):
         hidden, so its close handler runs the same path it always does and
         cannot leave the widget parented to a window that is going away.
         """
+        peaks = getattr(self, "_peaks_panel", None)
+        if peaks is not None and not peaks.confirm_close():
+            event.ignore()
+            return
         try:
             if self._explorer_window is not None:
                 self._attach_browser()
@@ -916,6 +1140,10 @@ class MainWindow(QMainWindow):
                 tract.shutdown()
                 tract.close()
                 self._tract_panel = None
+            if peaks is not None:
+                peaks.shutdown()
+                peaks.close()
+                self._peaks_panel = None
             self._browser.shutdown()
         finally:
             super().closeEvent(event)
@@ -1016,10 +1244,14 @@ class MainWindow(QMainWindow):
         In 2D the bottom bar gains an independent F1 range and the main pair
         becomes F2, because the two dimensions need separate ranges.
         """
-        self.setWindowTitle(f"{APP_TITLE} {__version__}  \u2014  {mode} mode")
+        self.setWindowTitle(f"{APP_TITLE} {VERSION_TEXT}  \u2014  {mode} mode")
         self._adjustment_bar.set_mode(mode)
         self._spectrum_list.set_mode(mode)
         self._show_sign_buttons(mode == "2D")
+        if mode == "2D":
+            self._make_peak_lists()
+        if self._peak_lists is not None:
+            self._peak_lists.setVisible(mode == "2D")
         if mode == "2D":
             f2 = self._canvas.f2_bounds()
             f1 = self._canvas.f1_bounds()
@@ -1267,7 +1499,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             f"About {APP_TITLE}",
-            f"<p><b>{APP_TITLE} {__version__}</b></p>"
+            f"<p><b>{APP_TITLE} {VERSION_TEXT}</b></p>"
             "<p>Written and developed by H. Iw-ai<br>"
             "Copyright \u00a9 2026 H. Iw-ai. All rights reserved.</p>"
             "<p>Compare Bruker NMR spectra and build publication figures.</p>"

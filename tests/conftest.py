@@ -38,6 +38,7 @@ def _isolated_index_cache(tmp_path_factory, monkeypatch):
     """
     cache = tmp_path_factory.mktemp("helspin-index-cache")
     monkeypatch.setenv("HELSPIN_CACHE_DIR", str(cache))
+    monkeypatch.setenv("HELSPIN_DATA_DIR", str(cache / "data"))
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.10.0 - 2027-01-01 (not published until confirmed)
+
+One version for the whole peak picking work, in place of the test builds
+numbered 0.9.45 to 0.9.49. Asked for: "on Helspin need pp module to do", "high
+quality peak picking system originally for 2D but extend to 3D without
+displaying it", "helspin and update ... with PP function".
+
+### Added: automatic peak picking (PP…)
+
+- **PP…** on the toolbar, next to TRACT…, and in the File menu opens the peak
+  picking window for a processed 2D or 3D; NMRPipe and XEASY spectra can be
+  opened there too. A 3D is picked the same way and listed in the table, not
+  drawn.
+- **MR-Ai is the main method**: the MRAi_P3 networks (Jahangiri and Orekhov, MIT
+  licence) run inside HelSpin, without TensorFlow. On other 2D spectra than
+  1H-15N the window says that it was not checked on them.
+- Every peak has a score from 0 to 1. The least score kept is found for each
+  spectrum (**Auto**) or set with a slider.
+- **Height / noise → From contours** takes the lowest contour on the map, as the
+  wheel left it: peaks below it are left out. Turning the wheel later does not
+  change the peaks.
+- **Corrections by hand**, with Undo: add (double-click, or hp in the right-click
+  menu), delete (Delete or dp), move (Ctrl or Cmd and drag, or mp), and np to
+  move peaks to the nearest top (prototype).
+- **Lists** for CYANA / XEASY, Sparky, TopSpin, as CSV or as HelSpin's own file.
+  The Bruker pulse program, nuclei and field are saved with them, except in
+  Sparky lists, which have no place for them.
+- **Keep as checked** stores a corrected spectrum for training later. Nothing
+  learns from these yet.
+
+### Added: peak lists on the plot, in step with the PP window
+
+- **The main window compares, the PP window edits.** Asked for: "Main would be
+  good to show several peak list. but not on PP canvas".
+- **Peak lists**, below Loaded spectra, shows several lists on the plot, each with
+  its own colour, mark and tick: one for every method picked with in PP, and
+  saved `.peaks` and `.json` lists. It counts what two lists have in common.
+  The key and the peaks are in saved and copied images.
+- **Doubtful** in the PP window marks places that just missed the least score;
+  **Scores** writes the scores beside the peaks.
+- **Follow main** in the PP window keeps spectrum, range and contours the same in
+  both; off, each keeps its own.
+- **The map in the PP window is HelSpin's own plot**: same wheel, X and Y zoom,
+  range boxes, contour settings, colours and right-click menu.
+- PP… shows the spectrum selected in Loaded spectra. A list in the window switches between spectra; corrections and
+  settings of each are kept.
+
+### Added: ARTINA and DEEP Picker, for comparison only
+
+Both are used with the models their authors released and are not retrained.
+
+- **Method → ARTINA** (Klukowski, Riek, Güntert, Nat. Commun. 13, 6151 (2022)),
+  2D and 3D. Its model is not part of HelSpin, because nmrtist.org does not allow
+  passing it on: the first time, HelSpin offers to download it from there (20 MB)
+  or to take a file already downloaded.
+- **Method → DEEP Picker** (Li et al., Nat. Commun. 12, 5229 (2021)), 2D. It also
+  finds overlapped peaks that show only as a shoulder, but takes more noise. It
+  is a separate program under GPL 3.0 and not part of HelSpin: the first time,
+  HelSpin offers to fetch its source from its authors and compile it (about a
+  minute, needs a C++ compiler), or to use one you already have.
+- New dependency: h5py, to read the ARTINA model file.
+
+Mean average precision on spectra of three proteins with expert-edited lists,
+MR-Ai and ARTINA scored without having seen the protein:
+
+| | MR-Ai | DEEP Picker | ARTINA | height alone |
+|---|---|---|---|---|
+| 15N HSQC (3) | 0.98 | 0.96 | 0.93 | 0.92 |
+| 3D (10) | 0.80 | - | 0.78 | 0.61 |
+
+### If you used the 0.9.45 test build
+
+It gave wrong 1H ppm for spectra of which only part of the 1H width is stored
+(STSI, as in most HSQCs cut at the water). **Save lists from such spectra
+again.**
+
 ## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Fixed: which TRACT experiment is shown

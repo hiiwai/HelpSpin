@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.44
+Version 0.10.0
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -477,6 +477,7 @@ vector with editable text and are what you want for a manuscript.
 | What | macOS / Linux | Windows |
 |---|---|---|
 | Settings | `~/.config/HelSpin/` | registry |
+| Checked spectra (PP window) | `~/Library/Application Support/HelSpin/` / `~/.local/share/helspin/` | `%LOCALAPPDATA%\HelSpin` |
 | Index cache, licence | `~/.cache/helspin/` | `%LOCALAPPDATA%\HelSpin\cache` |
 
 On Linux, `XDG_CACHE_HOME` is honoured — worth setting if `/home` is a slow
@@ -823,6 +824,145 @@ and the candidate list will follow.
 This locates dips; it does not measure exchange. Turning a centre and depth
 into kex and a populated fraction needs Bloch-McConnell fitting against
 several saturation fields, which is not attempted.
+
+## PP window (peak picking)
+
+**PP…** on the toolbar, next to TRACT…, or **File → PP (peak picking)…**, picks the peaks of one
+processed 2D or 3D spectrum: the 2D selected in **Loaded spectra**. When no 2D
+is on the plot, the 2D or 3D selected in the explorer is opened. While the
+window is open it follows the selection in Loaded spectra, and **Spectrum** at
+its top switches between the plotted spectra and those opened in it; each keeps
+its corrections until HelSpin is closed. An experiment can also be dragged in
+from the explorer (a 3D, for example), and **Open…** reads Bruker folders, NMRPipe
+spectra stored in one file, and XEASY spectra (`.16` with its `.param`). The
+spectrum must already be processed (`2rr` or `3rrr`).
+
+Picking starts by itself. It takes a few seconds for a 2D and up to about a
+minute for a 3D, and can be stopped.
+
+- **Least score** decides how sure a peak must be. HelSpin finds it for each
+  spectrum (**Auto**). Move the slider to change it: left gives more peaks,
+  including doubtful ones; right gives only the surest. Tick **Auto** to return
+  to the value found. It acts at once, and peak numbers do not change.
+- **From contours**, beside Height / noise, sets it by eye: turn the wheel until
+  the map shows no noise, then press it. Peaks lower than the lowest contour are
+  left out. Turning the wheel later does not change the peaks; press it again for
+  that. Least score still applies, so a doubtful peak can stay out although the
+  map shows it. Peaks you added, moved or kept by hand stay. Not for a 3D, which has no map.
+- **Height / noise**, **Sign** and **Leave out** (a range of the direct
+  dimension, for example around water) also act at once. Only positive peaks
+  are shown unless Sign says otherwise.
+- **Method** chooses how peaks are found:
+  - *MR-Ai (recommended)*.
+  - *ARTINA*: every maximum is judged by the peak picking network of ARTINA
+    (Klukowski, Riek and Güntert, Nat. Commun. 13, 6151 (2022)). For spectra of
+    proteins detected on 1H. See below.
+  - *DEEP Picker*: a separate program (Li et al., Nat. Commun. 12, 5229 (2021))
+    for 2D spectra. It also finds overlapped peaks that are only a shoulder on
+    a stronger one. See below.
+  - *Everything above the noise*: every maximum, without any judgement.
+
+**ARTINA needs its trained model once.** HelSpin may not include it. The first
+time you choose ARTINA, HelSpin asks: **Download** fetches it from its authors at
+nmrtist.org (about 20 MB); **Choose file…** takes `ARTINA_peak_picking.zip` or a
+`fold_1.h5` you already have. Their terms allow non-commercial use and do not
+allow passing the model on. Please cite the paper when you use it.
+
+ARTINA takes longer than MR-Ai: about 10 to 20 seconds for a 2D, and up to
+about two minutes for a 3D. It judges the 4000 strongest maxima; the window says when
+there were more. **Auto** is a fixed 0.90 here. Because the lists of the two
+methods come from different networks, **Peak lists** in the main window
+shows where they disagree.
+
+**DEEP Picker has to be installed once.** The first time you choose it, HelSpin
+asks: **Install** fetches its source code from its authors (github.com) and the
+Eigen library (gitlab.com), 16 MB in all, and compiles it on your computer, which
+takes about a minute. This needs a C++ compiler: on a Mac, Apple's command line
+tools (in Terminal: `xcode-select --install`). **Choose file…** takes a
+`deep_picker` program you already have. It is under GPL 3.0 and not part of
+HelSpin. It takes a few seconds per 2D. Its score in HelSpin is its own confidence,
+lowered for peaks close to the noise. Check its weak peaks: it takes more noise
+than MR-Ai.
+
+![The PP window](docs/img/pp_window.png)
+
+The map is HelSpin's own plot and is used the same way: the wheel changes the
+contour height; with **X zoom** or **Y zoom** on, the wheel zooms and a box can
+be dragged; **Full** shows everything. When the spectrum is also on the main
+plot, the spectrum, range, contours and colours are kept the same in both,
+whichever you change. Untick **Follow main** to let this window go its own way,
+for example zoomed in on one peak while the main window shows everything.
+
+Found peaks are red **+**, peaks added or moved by hand red **×**, and selected
+ones have an orange ring. Grey **+** are doubtful places that just missed the
+least score: they are not in the list, and a double-click adds one (**Doubtful**
+hides them). **Scores** writes the score beside each peak, **Numbers** its
+number or label. Peaks are corrected only in this window:
+
+| | |
+|---|---|
+| Double-click, or **hp** in the right-click menu | add a peak at the nearest top |
+| Ctrl+drag a peak (Mac: Cmd+drag) | move it exactly there |
+| **mp** in the right-click menu, then click | move that peak to the click; Esc: leave it |
+| **np** in the right-click menu, or **To top (np)** | move that peak, or all selected ones, to the nearest highest point, at most three peak widths away; a top that already has a peak is not used |
+| Click, Ctrl+click (Mac: Cmd+click) | select a peak, select several |
+| Delete, or **dp** in the right-click menu | remove the selected peaks, or that peak |
+| Ctrl+Z | undo the last correction |
+| Double-click a table row | centre the map on that peak |
+
+A 3D is listed in the table and not drawn.
+
+**Save list…** writes the peaks shown, for CYANA / XEASY (`.peaks`), Sparky
+(`.list`), TopSpin (`.xml`), as a table (`.csv`) or as HelSpin's own file
+(`.json`). The Bruker pulse program, nuclei and field are written too, except in
+Sparky lists, which have no place for them. Peaks are unassigned; a typed label is written as a comment or an
+annotation. To compare lists, use Peak lists in the main window. For a 3D, or a
+spectrum that is not on the main plot, **Compare…** here counts what agrees with
+another `.peaks` or `.json` list, and shows it on a 2D as green squares.
+
+### Peak lists in the main window
+
+The PP window is for making one list; the main window shows several at once.
+With a 2D on the plot, **Peak lists** appears below Loaded spectra.
+
+![Peak lists on the main plot](docs/img/peak_lists.png)
+
+- **Each method you pick with in PP has its own row.** The one open in PP follows
+  your corrections; the others stay as they were. So pick with MR-Ai, then
+  choose ARTINA or DEEP Picker in PP, and both are on the plot.
+- **Add…** shows a saved list (`.peaks` or HelSpin `.json`) on the spectrum
+  selected in Loaded spectra.
+- The tick switches a list on and off. Each has its own colour and mark;
+  **Colour** changes the colour. With more than one list, the plot has a key
+  (hidden with **Labels**), also in saved and copied images.
+- **Select two lists of one spectrum** to see how many peaks are in both and how
+  many only in one. With just two ticked, that is shown without selecting.
+- **Numbers** writes the labels or numbers beside the peaks.
+- With several spectra on the plot, each list stays on its own spectrum. Take a
+  spectrum off and its lists go with it; they return when it is plotted again.
+
+Peaks cannot be changed on this plot. Lists are not saved with a session yet:
+save them in PP with **Save list…** and add them again.
+
+**Keep as checked** copies the spectrum and its peaks into HelSpin's own folder
+once you have corrected them, with the pulse program, nuclei and field, as training material for later versions. The
+picker does not learn from them yet.
+
+How good it is: on spectra of three proteins with expert-edited lists, each
+protein scored by a picker that had not seen it, the best agreement (F1) was
+0.94 to 0.96 for the 15N HSQCs. 3D spectra are harder, and noisy ones clearly
+worse: check them. In a 2D, a weak peak among strong ones can score below
+the value found: lower Least score to see it. On very noisy spectra Auto finds
+far more of the peaks than a fixed value, but also lets some noise through. Spectra of other kinds have not been tested.
+
+ARTINA on the same spectra, also scored by a model that had not seen the
+protein: about as good as MR-Ai in 3D (mean average precision 0.78, MR-Ai 0.80)
+and less good in 15N HSQCs (0.93, MR-Ai 0.98).
+
+DEEP Picker on the three 15N HSQCs: 0.96. With Auto it found 93 of the 99 peaks that
+lie close to another one, but also more false peaks than MR-Ai.
+
+---
 
 ## TRACT window
 

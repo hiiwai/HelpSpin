@@ -1200,3 +1200,200 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
 - **Nothing TRACT-related is imported at start-up** (pinned by
   `test_start_up_does_not_import_the_tract_code`): `_show_tract` imports the
   panel; scipy is imported inside the fit functions, on the worker.
+
+## PP window, peak picking (0.10.0)
+
+Automatic picking with the MR-Ai P3 networks. 0.10.0 is one version for the
+whole PP work; 0.9.45 to 0.9.49 were numbers of test builds, never published.
+The test build 0.9.45 had wrong 1H ppm for spectra stored in part (STSI).
+
+**Not built, moved to 0.11.0** (the plan once called 0.10.0): mode pull-down with
+"2D with pp" on the main plot, target spectrum, pp at the exact point, ft
+(Gaussian fit), peak numbers shared across a titration, copy peaks,
+concentrations, I/I0, peaks in sessions. It reuses everything below the window.
+Training (below) is later too, without a version.
+
+- **Layers**: `domain/p3_net.py` (the networks in numpy), `domain/peaks.py`
+  (candidates and 13 measurements each), `domain/peak_ranker.py` (one score from
+  those), `domain/peak_list.py` (formats), `infrastructure/peak_spectrum.py`
+  (Bruker, NMRPipe, XEASY), `infrastructure/peak_files.py` (reads saved lists),
+  `services/peak_picking.py` (`Session`: what is shown,
+  corrections, undo), `services/checked_spectra.py`, `ui/peaks_panel.py`,
+  `ui/peak_lists.py` (the lists on the main plot).
+- **No TensorFlow**: P3's own README reports it aborting on Apple M-series
+  Macs. `tests/p3_reference.npz` holds outputs of the original models; the numpy
+  version must stay within 1e-5 of them (`tests/test_p3_net.py`).
+- **Why not P3 alone**: its probability is high on solvent ridges and
+  truncation ripples and misses what it was not trained on. The ranker combines
+  it with height, width, the dip to a stronger neighbour and the background.
+  Fitted to 13 spectra of 1SE9, 1T0Y and 2G0Q (BMRB 6128, 6176, 7007). Leaving
+  each protein out, mean average precision: HSQC 0.98 (height alone 0.92), 3D
+  0.80 (height alone 0.61). Worst 3D: 0.63. The shipped one is fitted to all
+  three, so those spectra no longer test it.
+- **P3 was trained on spectra zero-filled once**: `strides_for` thins a
+  spectrum until its lines are 2 and 4 points wide. Skipping this makes every
+  heavily zero-filled spectrum fail.
+- **Learning from a user's corrections**: refitting the 13 numbers to one or two
+  more spectra made the next one slightly WORSE (3D F1 0.750 -> 0.723 and
+  0.727), so nothing learns yet; "Keep as checked" collects material.
+- **ppm**: one step is SW / SI, TopSpin's rule. `AxisCalibration`, used by the
+  plots, spreads SW over SI - 1 steps: up to one point apart at the right edge.
+- **PP shows what the plot shows**: `_peaks_target` prefers Loaded
+  spectra; "the last click wins", right for TRACT, was reported as a mismatch.
+- **One plot class**: the map in PP is a second `SpectrumCanvas`, so
+  nothing about zoom or contours is written twice. `ui/map_link.py` copies the
+  state of one 2D (`map_state` / `take_map_state`) from the canvas acted on to
+  the other after a 60 ms pause. A new per-trace or canvas setting that changes
+  how a map looks belongs in `_ALIKE_TRACE` or `_ALIKE_CANVAS`.
+- **Peaks on a canvas**: `set_peak_marks` (points, not ppm, so the crosses sit
+  on the contours) and the signals `peakClicked`, `peakWanted`,
+  `peakMoveWanted`, `peakUnwanted`. The canvas edits nothing itself; `Session`
+  does. 0.11.0 can use the same ones without the window.
+- **Automatic least score** (`automatic_cut`): Otsu's split of the log-odds of
+  all candidates above 5 x noise, never above 0.5. Held-out proteins, mean F1,
+  fixed 0.35 -> automatic: 2D 0.900 -> 0.907, 3D 0.753 -> 0.761; three HSQCs
+  with noise x5, x15, x40: 0.39 -> 0.63. Choosing the cut of largest expected
+  F1 and re-estimating the share of peaks (EM) were both worse.
+- **Moved peaks**: the candidate stays shown, at the new place. When it went
+  farther than 3/8 of a width, `truth()` leaves the candidate out.
+- **Numbers**: candidates are numbered surest first, so the cut-off slider
+  never renumbers a peak.
+- Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).
+
+### Two windows, two jobs
+
+Hideo, 2027-01-01: "PP canvas and main canvas is identical. is this good idea?
+Main would be good to show several peak list", then "not happy" while they were.
+
+- **PP edits one list, the main plot shows several** (`PeakListsPanel`, rows are
+  `ShownList`). A row per spectrum and method: `_take_peak_list` in
+  `__main__.py` updates the row of the list open in PP; a row of another method
+  keeps its last state. Rows of spectra not plotted wait, so undo brings them back.
+- **The main plot draws `PeakLayer`s and has no edit target.** Hideo has not
+  confirmed "editing only in PP": `MainWindow.EDIT_PEAKS_ON_PLOT = True` brings
+  clicks, hp, mp, np and dp back there. The tests of that run with it on.
+- **Follow main** (on): one spectrum, range and contours in both, through
+  `MapLink`. Off: nothing crosses over in either direction.
+- **Doubtful** (`Session.doubtful`): odds at most 6 times below the cut. My pick.
+- Agreement of two lists uses PP's typical peak width where known, else 0.03 ppm
+  1H and 0.3 ppm in 15N and 13C.
+- Not done: lists in sessions, opening a saved list in PP for editing, a colour
+  per spectrum for titrations.
+
+### Build numbers
+
+Test builds of one version are `0.10.0+build2` in `pyproject.toml`, shown as
+"0.10.0 build 2" (`VERSION_TEXT`). pip does not replace an installed 0.10.0 with
+another 0.10.0 from git, but it does when the build number differs. **Raise it
+with every delivery and take it off for the merge and for installers.** The
+first 0.10.0 had none.
+
+### Roles of the methods (settled by Hideo, 2027-01-01)
+
+**MR-Ai is the main method**, and the one that training is planned for. ARTINA
+and DEEP Picker are there **only for comparison**: used with the models their
+authors released, never retrained. Keep as checked stays off for them.
+
+### From contours
+
+`PeaksPanel.take_contour_height` takes the height of the lowest contour
+(`SpectrumCanvas.lowest_contour`: Base sigma and the wheel's y_scale included)
+and divides it by PP's own noise. Base sigma cannot be copied: the plot and
+`domain.peaks.noise_level` estimate the noise differently. A button and not a
+link, so that looking around never changes the list.
+
+### ARTINA
+
+- **Files**: `domain/artina_net.py` (pp-ResNet in numpy),
+  `infrastructure/artina_model.py` (download or file -> `data_dir()/models/
+  artina_peak_picking.npz`), `_with_artina` in `services/peak_picking.py`,
+  `_get_model` in `ui/peaks_panel.py`.
+- **Never add the trained weights to the repository, a test or an installer.**
+  nmrtist.org: non-commercial use, no redistribution. The code repository is
+  Apache 2.0, the weights are not in it. Tests use made-up weights, and Keras'
+  answers for those are written in `tests/test_artina.py`. With the real weights
+  the numpy version agreed with Keras within 2e-6 in probability.
+- **The download reads only `fold_1.h5`** out of the 1.9 GB archive, through HTTP
+  ranges. If the server stops sending ranges, the error says to use a browser.
+- **Which model**: five exist, each trained without a fifth of the 100
+  proteins. HelSpin takes fold_1, as the authors' example does.
+- **Scale of the picture**: 0.05 ppm per point in 13C and 15N, 0.007 in 1H. Not
+  stated by the authors. 15N HSQCs, mean average precision by 15N step: 0.02:
+  0.909, 0.035: 0.923, 0.05: 0.925, 0.07: 0.922, 0.1: 0.907, 0.2: 0.851. 1H and
+  13C were not scanned again here. At the edges the picture goes on at the
+  other side; with zeros there the network rejects everything.
+- **3D**: both planes through a maximum are judged, and the log-odds averaged.
+  Mean average precision 0.783, against 0.766 and 0.760 for the 13C and the 15N
+  plane alone.
+- **Accuracy**, each protein with a fold that never saw it (1SE9 fold_1, 2G0Q
+  fold_3, 1T0Y fold_4): HSQC 0.925 (height 0.924, MR-Ai 0.976), 3D 0.783 (height
+  0.608, MR-Ai 0.80). In 3D the 4000 strongest maxima were scored, as in HelSpin.
+  Shipped is fold_1 alone, whose numbers on 2G0Q and 1T0Y would flatter it.
+- **Least score**: 0.9 fixed. Mean F1 at 0.5 / 0.9: HSQC 0.848 / 0.882, 3D
+  0.746 / 0.765; `automatic_cut` gives 0.848 and 0.728. Chosen on these spectra;
+  anything from 0.7 to 0.95 is as good in 3D.
+- "Keep as checked" stays off with ARTINA: it has none of the 13 measurements
+  that training MR-Ai's score needs.
+
+### DEEP Picker
+
+- **GPL 3.0: nothing of it may enter HelSpin**, neither source nor weights nor
+  program. `infrastructure/deep_picker.py` fetches the source at a fixed commit,
+  compiles 18 of its files with `-O3` (its own CMake file wants the whole suite
+  and an Intel processor), and runs the program on an NMRPipe file. Kept in
+  `data_dir()/programs`. The tests use a stand-in script.
+- **Compiled and run only on Linux** so far, with g++ and with clang (also with
+  Apple's kind of C++ library, libc++). Not yet on a Mac.
+- **Model 2** (lines 4 to 12 points wide) was better than model 1 on all three
+  HSQCs. It gets HelSpin's noise level; `-scale` is Height / noise.
+- **Score**: its confidence alone ranks badly (mean average precision 0.68),
+  because it is nearly as sure of noise. Times h / (h + 15), h = height /
+  noise: 0.957. Half-point 10, 15, 20: the same ranking, mean F1 at the
+  automatic cut 0.83, 0.88, 0.90; 20 lost many peaks when noise was added.
+- **Overlap** (99 expert peaks with another within 0.05 ppm 1H and 0.5 ppm 15N):
+  93 found, MR-Ai 87, both at Auto. MR-Ai's number is flattered, its score was
+  fitted on these spectra. Its candidates contain 98 of them, so a lower Least
+  score finds them as well.
+- **ARTINA's deconvolution network** (same archive site and terms as ARTINA) was
+  run on the peaks MR-Ai picked in the three HSQCs: 24, 12 and 27 peaks added,
+  1, 4 and 3 of them real, F1 worse each time. Not built in.
+
+### Planned: training on the user's own spectra
+
+Discussed with Hideo on 2027-01-01 and asked to be written down, not built yet.
+
+| Step | State |
+|---|---|
+| Keep as checked: spectrum, peaks, measurements and verdict per candidate | built (0.10.0) |
+| Lists and checked spectra carry PULPROG, nuclei and field | built (0.10.0) |
+| Load an existing list as the spectrum's peaks | later |
+| Train button in the PP window | later |
+| Models by spectrum type and sample kind | later |
+
+1. **Load a list as the peaks** (XEASY first; Sparky, TopSpin, CSV if
+   practical), so that lists made elsewhere can be checked and kept. Compare…
+   only shows one. Each listed peak takes the nearest candidate (`Session.add`),
+   after a check for a shift between list and spectrum; what finds no candidate
+   is reported. Unlisted candidates count as "not a peak", so the list must be
+   complete for that spectrum.
+2. **Train** refits the 13-number score (`domain/peak_ranker.py`), not the P3
+   networks: seconds on a laptop, no TensorFlow. Start from the shipped score
+   and let the user's spectra move it.
+   - Test on spectra left out, each in turn, and show the score before and after.
+   - Spectra of one sample (a titration) must be left out together, or the
+     test flatters itself.
+   - Switch only when the left-out spectra get better. The shipped score stays
+     in the package: "Back to the original" is always there.
+   - Refitting on one or two spectra made the next one worse, so ask for more
+     before training; how many is still to be measured.
+3. **By type**: one shared score for everything, and beside it one per type
+   where enough spectra exist: 15N HSQC, HMQC, HMQC-J, 13C HSQC, each for
+   proteins and for small molecules. Used only where it beats the shared one on
+   left-out spectra; otherwise the shared one.
+   - Type from PULPROG, checked against the nuclei, because laboratories rename
+     programs; shown to the user, who can correct it.
+   - **Protein or small molecule is not in the Bruker parameters**: the user
+     has to say it once per sample. Not stored yet.
+   - HMQC-J has in-phase or antiphase splittings in F1: decide first whether a
+     doublet is one peak or two.
+   - The shipped score has only seen 15N HSQC and 3D spectra of proteins.

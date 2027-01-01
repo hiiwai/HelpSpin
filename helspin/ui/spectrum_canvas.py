@@ -13,6 +13,7 @@ arrives, so dropping several does not block on the slowest one.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import time
@@ -26,6 +27,7 @@ from matplotlib.colors import is_color_like
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
+from matplotlib.patheffects import withStroke
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
 
@@ -158,6 +160,37 @@ def crop_slice(axis: np.ndarray, high: float, low: float,
     if ascending:
         return slice(first, last + 1)
     return slice(n - 1 - last, n - first)
+
+
+@dataclass
+class PeakMarks:
+    """Peaks of one 2D spectrum to draw as crosses on its map.
+
+    Positions are fractional POINTS (F1, F2), not ppm: the plot and the peak
+    list turn points into ppm by slightly different rules, and a cross has to
+    sit on the contours it belongs to.
+    """
+
+    points: np.ndarray                     # (n, 2)
+    idents: list
+    by_hand: np.ndarray                    # (n,) bool
+    chosen: np.ndarray                     # (n,) bool
+    names: list                            # written beside the cross; "" = nothing
+    other: np.ndarray | None = None        # (m, 2) of a list compared with these
+    ppm: list | None = None                # (F1, F2) as the peak list gives them
+    doubtful: np.ndarray | None = None     # (k, 2) left out, but only just
+    doubtful_names: list | None = None
+
+
+@dataclass
+class PeakLayer:
+    """One peak list shown, not edited, on a 2D map: see ui/peak_lists.py."""
+
+    title: str                             # in the key on the plot
+    points: np.ndarray                     # (n, 2), as in PeakMarks
+    colour: str
+    marker: str
+    names: list                            # "" = nothing beside the peak
 
 
 class _MapStats:
@@ -615,6 +648,14 @@ class SpectrumCanvas(QWidget):
     dimensionalityRefused = Signal(str)   # message
     viewChanged = Signal()                # ranges changed from the plot
     historyChanged = Signal()             # undo/redo availability changed
+    mapsDrawn = Signal()                  # the 2D view was redrawn
+    peakClicked = Signal(object, int, bool)        # path, peak (0: none), add
+    peakWanted = Signal(object, float, float)      # path, F1 point, F2 point
+    peakUndoWanted = Signal()
+    peakMoveWanted = Signal(object, int, float, float)   # path, peak, F1, F2 point
+    peakTopWanted = Signal(object, int)            # path, peak (0: the chosen ones)
+    peakMoving = Signal(int)                       # waits for its new place; 0: no more
+    peakUnwanted = Signal(object, int)             # path, peak (0: the chosen ones)
 
     ARRANGEMENT_OVERLAY = "overlay"
     ARRANGEMENT_STACKED = "stacked"
@@ -736,6 +777,17 @@ class SpectrumCanvas(QWidget):
         # panel, 1D none. Filled by the 2D redraws; what the cursor traces
         # and the crosshair use to know where a map is.
         self._map_axes: list = []
+        # Crosses, by spectrum path; the peak window fills them. The target is
+        # the one spectrum whose peaks a click or the menu acts on.
+        self._peak_marks: dict[Path, PeakMarks] = {}
+        self._peak_layers: dict[Path, list[PeakLayer]] = {}
+        self._peak_target: Path | None = None
+        self._peak_artists: list = []
+        self._context_axes = None
+        self._peak_press = None
+        self._peak_moving = 0                          # "mp" chosen for this peak
+        self._peak_just_moved = False
+        self._peak_drag: tuple | None = None           # (peak, axes, offset to pointer)
         self._trace_mode = self.TRACE_OFF
         self._trace_height = self.TRACE_HEIGHT
         self._trace_reference_cache = None   # (key, reference intensity)
@@ -795,6 +847,9 @@ class SpectrumCanvas(QWidget):
         self._canvas.mpl_connect("button_press_event", self._on_mouse_press)
         self._canvas.mpl_connect("button_release_event", self._on_mouse_release)
         self._canvas.mpl_connect("axes_leave_event", self._on_mouse_leave)
+        self._canvas.mpl_connect("button_press_event", self._on_peak_press)
+        self._canvas.mpl_connect("button_release_event", self._on_peak_release)
+        self._canvas.mpl_connect("key_press_event", self._on_peak_key)
         self._redraw()
 
     # -- public state --------------------------------------------------------
@@ -2228,9 +2283,11 @@ class SpectrumCanvas(QWidget):
         # Pinned markers on the contour axes -- both F1 and F2 markers are
         # meaningful on a 2D map.
         self._draw_markers(self._axes)
+        self._draw_peak_marks()
 
         self._figure.tight_layout(rect=(0, 0, self.RIGHT_MARGIN, 1))
         self._canvas.draw_idle()
+        self.mapsDrawn.emit()
 
     def _redraw_2d_panels(self) -> None:
         """One panel per 2D spectrum, side by side, sharing the ppm axes.
@@ -2296,8 +2353,355 @@ class SpectrumCanvas(QWidget):
                 )
             ax.set_xlabel("ppm")
 
+        self._draw_peak_marks()
         self._figure.tight_layout(rect=(0, 0, self.RIGHT_MARGIN, 1))
         self._canvas.draw_idle()
+        self.mapsDrawn.emit()
+
+    # ------------------------------------------------------------ peak crosses
+
+    PEAK_COLOUR, PEAK_CHOSEN, PEAK_OTHER = "#D62728", "#FF9900", "#1B9E77"
+    PEAK_DOUBTFUL = "#8A8A8A"
+    PEAK_PICK_PIXELS = 12
+    PEAK_GRAB_PIXELS = 20
+
+    def set_peak_marks(self, path, marks: PeakMarks | None) -> None:
+        """Show (or, with None, drop) the peaks of one spectrum. Only the
+        crosses are redrawn, never the contours."""
+        path = Path(path)
+        if marks is None:
+            self._peak_marks.pop(path, None)
+        else:
+            self._peak_marks[path] = marks
+        self._refresh_peak_marks()
+
+    def set_peak_layers(self, layers: dict[Path, list[PeakLayer]]) -> None:
+        """The peak lists shown on each spectrum, drawn in this order."""
+        self._peak_layers = {Path(path): found for path, found in layers.items()}
+        self._refresh_peak_marks()
+
+    def set_peak_target(self, path) -> None:
+        """The spectrum whose peaks are edited, or None while nothing edits."""
+        target = None if path is None else Path(path)
+        if target != self._peak_target:
+            self.move_peak(0)
+        self._peak_target = target
+        self._refresh_peak_marks()
+
+    def _refresh_peak_marks(self) -> None:
+        for artist in self._peak_artists:
+            # already gone when the figure was cleared
+            with contextlib.suppress(ValueError, NotImplementedError, AttributeError):
+                artist.remove()
+        self._draw_peak_marks()
+        self._canvas.draw_idle()
+
+    def _peak_ppm(self, trace, points: np.ndarray) -> np.ndarray:
+        """(n, 2) F1, F2 in the plot's own ppm."""
+        out = np.empty((len(points), 2))
+        for d, scale in enumerate((trace.ppm_f1, trace.ppm_f2)):
+            step = (float(scale[-1]) - float(scale[0])) / max(len(scale) - 1, 1)
+            out[:, d] = float(scale[0]) + points[:, d] * step
+        return out
+
+    def _peak_maps(self):
+        """(axes, trace, marks) of every drawn map that has peaks."""
+        for ax, maps in self._map_axes:
+            for trace in maps:
+                if trace.path is not None and not trace.is_difference:
+                    marks = self._peak_marks.get(Path(trace.path))
+                    if marks is not None:
+                        yield ax, trace, marks
+
+    def _name_peak(self, ax, name: str, y: float, x: float, colour: str) -> None:
+        text = ax.annotate(name, (x, y), xytext=(4, 4), textcoords="offset points",
+                           fontsize=7, color=colour, clip_on=True,
+                           annotation_clip=True, zorder=4.5,
+                           path_effects=[withStroke(linewidth=2, foreground="white")])
+        text.set_in_layout(False)
+        self._peak_artists.append(text)
+
+    def _draw_peak_layers(self) -> None:
+        for ax, maps in self._map_axes:
+            key = []
+            for trace in maps:
+                if trace.path is None or trace.is_difference:
+                    continue
+                for layer in self._peak_layers.get(Path(trace.path), ()):
+                    at = self._peak_ppm(trace, layer.points)
+                    drawn = ax.plot(
+                        at[:, 1], at[:, 0], linestyle="none", marker=layer.marker,
+                        markersize=8, markerfacecolor="none", color=layer.colour,
+                        label=layer.title, scalex=False, scaley=False, zorder=5)
+                    self._peak_artists += drawn
+                    key += drawn
+                    for (y, x), name in zip(at, layer.names, strict=True):
+                        if name:
+                            self._name_peak(ax, name, y, x, layer.colour)
+            if len(key) > 1 and self._labels_visible:
+                box = ax.legend(handles=key, loc="upper right", framealpha=0.85,
+                                fontsize=6 * self._label_scale, handletextpad=0.1,
+                                labelspacing=0.2, borderpad=0.3, markerscale=0.7)
+                box.set_in_layout(False)
+                self._peak_artists.append(box)
+
+    def _draw_peak_marks(self) -> None:
+        self._peak_artists = []
+        self._draw_peak_layers()
+        for ax, trace, marks in self._peak_maps():
+            at = self._peak_ppm(trace, marks.points)
+            target = Path(trace.path) == self._peak_target
+            colour = self.PEAK_COLOUR if target else self.contour_colours(trace)[0]
+
+            def put(which, at=at, ax=ax, **style):
+                if which.any():
+                    self._peak_artists += ax.plot(
+                        at[which, 1], at[which, 0], linestyle="none",
+                        scalex=False, scaley=False, **style)
+
+            put(~marks.by_hand, marker="+", markersize=8, color=colour, zorder=5)
+            put(marks.by_hand, marker="x", markersize=7, color=colour, zorder=5)
+            if target and marks.other is not None:
+                there = self._peak_ppm(trace, marks.other)
+                put(np.ones(len(there), dtype=bool), at=there, marker="s", markersize=9,
+                    markerfacecolor="none", color=self.PEAK_OTHER, zorder=4)
+            if target and marks.doubtful is not None:
+                there = self._peak_ppm(trace, marks.doubtful)
+                put(np.ones(len(there), dtype=bool), at=there, marker="+", markersize=7,
+                    color=self.PEAK_DOUBTFUL, zorder=4.8)
+                for (y, x), name in zip(there, marks.doubtful_names or (), strict=False):
+                    if name:
+                        self._name_peak(ax, name, y, x, self.PEAK_DOUBTFUL)
+            if target:
+                put(marks.chosen, marker="o", markersize=13, markerfacecolor="none",
+                    markeredgewidth=1.8, color=self.PEAK_CHOSEN, zorder=6)
+                for (y, x), name in zip(at, marks.names, strict=True):
+                    if name:
+                        self._name_peak(ax, name, y, x, "#333333")
+
+    def _target_on(self, ax):
+        """The map being edited if it is drawn on these axes, else None."""
+        for axes, maps in self._map_axes:
+            if axes is ax:
+                for trace in maps:
+                    if (trace.path is not None and not trace.is_difference
+                            and Path(trace.path) == self._peak_target):
+                        return trace
+        return None
+
+    def _peak_place(self, ax, ident: int) -> tuple[float, float]:
+        """(F1, F2) ppm of one of the target's peaks."""
+        marks = self._peak_marks[self._peak_target]
+        at = self._peak_ppm(self._target_on(ax), marks.points)[marks.idents.index(ident)]
+        return float(at[0]), float(at[1])
+
+    def _take_peak(self, event) -> bool:
+        """Ctrl (Cmd on a Mac) held on a peak: a drag moves it, not the map.
+
+        Qt calls the Mac's Cmd key Control; its own Ctrl + click is a right
+        click there, which opens the menu with "mp" in it.
+        """
+        self._peak_drag = None
+        if (self._target_on(event.inaxes) is None or event.guiEvent is None
+                or not event.guiEvent.modifiers() & Qt.ControlModifier):
+            return False
+        ident = self._peak_near(event.inaxes, float(event.xdata), float(event.ydata),
+                                self.PEAK_GRAB_PIXELS)
+        if ident:
+            f1, f2 = self._peak_place(event.inaxes, ident)
+            self._peak_drag = (ident, event.inaxes, f2 - event.xdata, f1 - event.ydata)
+        return True                          # beside every peak: nothing moves
+
+    def _drag_peak(self, event) -> None:
+        """The ring goes along with the pointer."""
+        _, ax, dx, dy = self._peak_drag
+        if event.inaxes is not ax:
+            return
+        self._clear_crosshair()
+        ring = ax.plot([event.xdata + dx], [event.ydata + dy], marker="o", markersize=13,
+                       markerfacecolor="none", markeredgewidth=1.8, scalex=False,
+                       scaley=False, color=self.PEAK_CHOSEN, zorder=7)
+        cross = ax.plot([event.xdata + dx], [event.ydata + dy], marker="+", markersize=10,
+                        scalex=False, scaley=False, color=self.PEAK_CHOSEN, zorder=7)
+        self._crosshair = (*ring, *cross)
+        self._canvas.draw_idle()
+
+    def _peak_near(self, ax, x: float, y: float, pixels: int = 0) -> int:
+        """Number of the target's peak under the pointer, 0 when there is none."""
+        trace = self._target_on(ax)
+        marks = self._peak_marks.get(self._peak_target) if trace is not None else None
+        if marks is None or not len(marks.points):
+            return 0
+        at = self._peak_ppm(trace, marks.points)
+        far = np.hypot(*(ax.transData.transform(at[:, ::-1])
+                         - ax.transData.transform((x, y))).T)
+        i = int(np.argmin(far))
+        ratio = float(self._canvas.devicePixelRatioF() or 1.0)
+        reach = (pixels or self.PEAK_PICK_PIXELS) * ratio
+        return marks.idents[i] if far[i] <= reach else 0
+
+    def move_peak(self, ident: int) -> None:
+        """The next click is where this peak goes; 0 gives up."""
+        if ident == self._peak_moving:
+            return
+        self._peak_moving = ident
+        self._canvas.setCursor(Qt.CrossCursor if ident else Qt.ArrowCursor)
+        if ident:
+            self.peakClicked.emit(self._peak_target, ident, False)
+            self._canvas.setFocus()                    # so that Esc reaches the plot
+        self.peakMoving.emit(ident)
+
+    def _want_peak(self, ax, x: float, y: float, moving: int = 0) -> None:
+        trace = self._target_on(ax)
+        if trace is None:
+            return
+        point = []
+        for scale, ppm in ((trace.ppm_f1, y), (trace.ppm_f2, x)):
+            step = (float(scale[-1]) - float(scale[0])) / max(len(scale) - 1, 1)
+            point.append((ppm - float(scale[0])) / step)
+        if moving:
+            self.peakMoveWanted.emit(self._peak_target, moving, *point)
+        else:
+            self.peakWanted.emit(self._peak_target, *point)
+
+    def _on_peak_press(self, event) -> None:
+        self._peak_press = None
+        if event.button != 1 or self._target_on(event.inaxes) is None:
+            return
+        if event.dblclick:
+            if not self._peak_just_moved:    # else the first click placed a peak
+                self._want_peak(event.inaxes, float(event.xdata), float(event.ydata))
+        else:
+            self._peak_press = (event.x, event.y)
+
+    def _on_peak_release(self, event) -> None:
+        press, self._peak_press = self._peak_press, None
+        drag, self._peak_drag = self._peak_drag, None
+        if (drag is not None and press is not None and event.inaxes is drag[1]
+                and math.dist(press, (event.x, event.y)) >= self._click_slop()):
+            self._clear_crosshair()
+            self._want_peak(event.inaxes, float(event.xdata) + drag[2],
+                            float(event.ydata) + drag[3], drag[0])
+            return
+        if (press is None or event.xdata is None
+                or math.dist(press, (event.x, event.y)) >= self._click_slop()):
+            return
+        moving, self._peak_just_moved = self._peak_moving, bool(self._peak_moving)
+        if moving:
+            self.move_peak(0)
+            self._want_peak(event.inaxes, float(event.xdata), float(event.ydata), moving)
+            return
+        held = event.guiEvent.modifiers() if event.guiEvent is not None else None
+        more = held is not None and bool(held & (Qt.ControlModifier | Qt.ShiftModifier))
+        self._canvas.setFocus()                   # so that Delete reaches the plot
+        self.peakClicked.emit(
+            self._peak_target,
+            self._peak_near(event.inaxes, float(event.xdata), float(event.ydata)), more)
+
+    def _on_peak_key(self, event) -> None:
+        if event.key == "escape":
+            if self._peak_drag is not None:
+                self._peak_drag = self._peak_press = None
+                self._clear_crosshair()
+            self.move_peak(0)
+        elif event.key in ("delete", "backspace") and self._peak_target is not None:
+            self.peakUnwanted.emit(self._peak_target, 0)
+
+    def _add_peak_actions(self, menu) -> None:
+        """At the top of the right-click menu while peaks are being edited."""
+        point = self._context_point
+        ax = self._context_axes
+        if point is None or self._target_on(ax) is None:
+            return
+        menu.addAction("hp: add peak here", lambda: self._want_peak(ax, *point))
+        near = self._peak_near(ax, *point)
+        name = ""
+        if near:
+            marks = self._peak_marks[self._peak_target]
+            f1, f2 = (self._peak_place(ax, near) if marks.ppm is None
+                      else marks.ppm[marks.idents.index(near)])
+            name = f" {near} ({f2:.3f}, {f1:.2f})"
+        menu.addAction(f"mp: move peak{name}",
+                       lambda: self.move_peak(near)).setEnabled(bool(near))
+        marks = self._peak_marks.get(self._peak_target)
+        chosen = int(marks.chosen.sum()) if marks is not None else 0
+        many = chosen > 1 and (not near or marks.chosen[marks.idents.index(near)])
+        menu.addAction(
+            f"np: {chosen} selected peaks to their nearest top" if many
+            else f"np: peak{name} to the nearest top",
+            lambda: self.peakTopWanted.emit(self._peak_target, 0 if many else near)
+        ).setEnabled(many or bool(near))
+        menu.addAction(f"dp: delete peak{name}", lambda: self.peakUnwanted.emit(
+            self._peak_target, near)).setEnabled(bool(near))
+        menu.addAction("Undo last peak change", self.peakUndoWanted.emit)
+        menu.addSeparator()
+
+    def map_view(self) -> tuple | None:
+        """((F2 left, right), (F1 top, bottom)) as drawn, or None without a map."""
+        if not self._map_axes:
+            return None
+        ax = self._map_axes[0][0]
+        return tuple(map(float, ax.get_xlim())), tuple(map(float, ax.get_ylim()))
+
+    def set_map_view(self, f2: tuple, f1: tuple) -> None:
+        """Both ranges in one redraw and one undo step."""
+        self.push_undo("map view")
+        self._f2_range = (max(f2), min(f2))
+        self._f1_range = (max(f1), min(f1))
+        self._redraw()
+        self.viewChanged.emit()
+
+    # What makes two canvases show one map alike: of the spectrum, of the canvas.
+    _ALIKE_TRACE = ("label", "color", "color_negative", "show_negative", "line_width",
+                    "line_style", "y_scale", "contour_levels", "contour_factor",
+                    "contour_base_sigma", "label_pos")
+    _ALIKE_CANVAS = ("_contour_sign", "_opacity", "_show_grid", "_grid_spacing_ppm",
+                     "_grid_spacing_y", "_x_decimals", "_label_scale", "_labels_visible",
+                     "_crosshair_enabled", "_cursor_decimals")
+
+    def _plotted_map(self, path):
+        for trace in self._traces:
+            if (trace.is_2d and not trace.is_difference and trace.path is not None
+                    and Path(trace.path) == path):
+                return trace
+        return None
+
+    def map_state(self, path) -> tuple | None:
+        """(spectrum settings, canvas settings, view) of one plotted 2D."""
+        trace = self._plotted_map(path)
+        if trace is None or self.map_view() is None:
+            return None
+        return (tuple(getattr(trace, name) for name in self._ALIKE_TRACE),
+                tuple(getattr(self, name) for name in self._ALIKE_CANVAS),
+                self.map_view())
+
+    def take_map_state(self, path, state: tuple) -> None:
+        """Show that 2D as another canvas does: one redraw, one undo step."""
+        now = self.map_state(path)
+        if now is None or (now[:2] == state[:2]
+                           and np.allclose(now[2], state[2], rtol=0, atol=1e-9)):
+            return
+        trace = self._plotted_map(path)
+        self.push_undo("linked map")
+        for name, value in zip(self._ALIKE_TRACE, state[0], strict=True):
+            setattr(trace, name, value)
+        for name, value in zip(self._ALIKE_CANVAS, state[1], strict=True):
+            setattr(self, name, value)
+        if not np.allclose(now[2], state[2], rtol=0, atol=1e-9):
+            self._f2_range, self._f1_range = state[2]
+        self._redraw()
+        self.tracesChanged.emit()
+        self.viewChanged.emit()
+
+    def show_only(self, trace: Trace) -> None:
+        """Replace everything by one 2D spectrum, selected, in full."""
+        self._traces = [trace]
+        self._selected_index = 0
+        self._f1_range = self._f2_range = None
+        self._undo.clear()
+        self._redo.clear()
+        self._redraw()
+        self._emit_mode_if_changed()
 
     def contour_levels_for(self, trace) -> tuple[list, list]:
         """(positive, negative) contour levels for one 2D spectrum.
@@ -2343,6 +2747,12 @@ class SpectrumCanvas(QWidget):
         positive = [v for v in ladder if low < v < high]
         negative = sorted(-v for v in ladder if low < -v < high)
         return positive, negative
+
+    def lowest_contour(self, trace) -> float | None:
+        """Height of the contour nearest to zero, as the wheel has left it, in
+        the spectrum's own units; None when nothing reaches a contour."""
+        positive, negative = self.contour_levels_for(trace)
+        return min((abs(v) for v in (*positive, *negative)), default=None)
 
     def contour_colours(self, trace) -> tuple[str, str]:
         """(positive, negative) colours a 2D spectrum is DRAWN in.
@@ -2930,6 +3340,7 @@ class SpectrumCanvas(QWidget):
         modal loop, which blocks forever in a test run.
         """
         menu = QMenu(self)
+        self._add_peak_actions(menu)
         menu.addAction("Save image\u2026", self.request_save_image)
         menu.addAction("Copy image", self.copy_image)
         menu.addSeparator()
@@ -3082,6 +3493,7 @@ class SpectrumCanvas(QWidget):
         if not self._traces:
             return
         self._context_point = self._data_point_at(pos)
+        self._context_axes = self._axes
         self.build_context_menu().exec(self.mapToGlobal(pos))
 
     def _data_point_at(self, pos):
@@ -4053,6 +4465,9 @@ class SpectrumCanvas(QWidget):
         if self._drag_start is not None and event.inaxes is self._axes:
             self._continue_drag(event)
             return
+        if self._peak_drag is not None:
+            self._drag_peak(event)
+            return
         target = event.inaxes
         on_map = any(target is ax for ax, _maps in self._map_axes)
         if target is None or (target is not self._axes and not on_map):
@@ -4308,7 +4723,7 @@ class SpectrumCanvas(QWidget):
         overlay would be ambiguous about which spectrum is meant, and moving
         one without a clear selection would feel arbitrary.
         """
-        if event.button != 1:
+        if event.button != 1 or self._take_peak(event):
             return
         if self._zoom_mode:
             # In zoom mode the drag draws a box; it must not also move a

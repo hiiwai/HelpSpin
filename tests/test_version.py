@@ -20,7 +20,7 @@ def test_package_has_a_version_string():
 def test_window_title_includes_the_version(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
-    assert helspin.__version__ in window.windowTitle()
+    assert helspin.VERSION_TEXT in window.windowTitle()
     assert window.windowTitle().startswith(APP_TITLE)
 
 
@@ -38,7 +38,7 @@ def test_about_dialog_text_includes_the_version(qtbot, monkeypatch):
     qtbot.addWidget(window)
     window._about()
 
-    assert helspin.__version__ in captured["text"]
+    assert helspin.VERSION_TEXT in captured["text"]
 
 
 def test_version_flag_parses():
