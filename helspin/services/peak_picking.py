@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from ..domain.peak_list import AUTO, HAND, Peak, PeakList
-from ..domain.peak_ranker import Ranker
+from ..domain.peak_ranker import Ranker, automatic_cut
 from ..domain.peaks import (
     Candidates,
     PeakError,
@@ -30,9 +30,10 @@ from ..domain.peaks import (
 )
 
 RESOURCES = Path(__file__).resolve().parent.parent / "resources" / "mrai"
-DEFAULT_CUT = 0.35
 MIN_SNR = 4.0                 # MR-Ai looks at nothing lower
+USUAL_SNR = 5.0
 MR_AI, SIMPLE = "mrai", "simple"
+TOP_WIDTHS = 3.0              # np looks for a top no further away than this
 SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
 
 
@@ -52,8 +53,8 @@ def shipped_rankers() -> dict[int, Ranker]:
 @dataclass
 class Settings:
     method: str = MR_AI
-    cut: float = DEFAULT_CUT                  # MR-Ai: least score kept
-    min_snr: float = 5.0                      # both: least height / noise
+    cut: float | None = None                  # MR-Ai: least score kept; None: found
+    min_snr: float = USUAL_SNR                      # both: least height / noise
     signs: str = "positive"                       # positive, negative, both
     # ppm ranges left out, per dimension: [(dimension, high, low), ...]
     excluded: tuple[tuple[int, float, float], ...] = ()
@@ -72,6 +73,7 @@ class Session:
     removed: set[int] = field(default_factory=set)     # candidate numbers
     kept: set[int] = field(default_factory=set)        # kept whatever the score
     added: list[Peak] = field(default_factory=list)    # no candidate there
+    moved: dict[int, tuple[float, ...]] = field(default_factory=dict)   # number: ppm
     labels: dict[int, str] = field(default_factory=dict)
     unsaved: bool = False                     # corrected since last written out
     _history: list[Any] = field(default_factory=list)
@@ -104,17 +106,31 @@ class Session:
         return np.array([w * a.width / a.size for w, a in
                          zip(self.candidates.widths, self.spectrum.axes, strict=True)])
 
-    def shown(self) -> np.ndarray:
-        """Which candidates are peaks now."""
+    def _considered(self) -> np.ndarray:
+        """Candidates the settings allow, whatever their score."""
         c, s = self.candidates, self.settings
         ok: np.ndarray = np.abs(c.heights) >= s.min_snr * c.noise
-        if self.method == MR_AI:
-            ok &= self.scores >= s.cut
         if s.signs != "both":
             ok &= (c.heights > 0) == (s.signs == "positive")
         for d, high, low in s.excluded:
             ok &= ~((self._ppm[:, d] <= max(high, low))
                     & (self._ppm[:, d] >= min(high, low)))
+        return ok
+
+    @property
+    def cut(self) -> float:
+        """The least score in use: the one set by hand, or this spectrum's own."""
+        if self.settings.cut is not None:
+            return self.settings.cut
+        # from all that could be a peak, so that the other settings don't move it
+        c = self.candidates
+        return automatic_cut(self.scores[np.abs(c.heights) >= USUAL_SNR * c.noise])
+
+    def shown(self) -> np.ndarray:
+        """Which candidates are peaks now."""
+        ok = self._considered()
+        if self.method == MR_AI:
+            ok &= self.scores >= self.cut
         ok[list(self.kept)] = True
         ok[list(self.removed)] = False
         return ok
@@ -129,20 +145,26 @@ class Session:
         for p in self.added:
             p.label = self.labels.get(p.ident, "")
             found.append(p)
+        found = [replace(p, ppm=self.moved[p.ident], origin=HAND,
+                         height=self._height(self.moved[p.ident]))
+                 if p.ident in self.moved else p for p in found]
         return PeakList(tuple(a.nucleus for a in self.spectrum.axes), found,
-                        self.noise, str(self.spectrum.path))
+                        self.noise, str(self.spectrum.path),
+                        self.spectrum.pulse_program,
+                        tuple(a.mhz for a in self.spectrum.axes))
 
     # -- corrections, each undoable ---------------------------------------
 
     def _remember(self) -> None:
         self.unsaved = True
         self._history.append((set(self.removed), set(self.kept), list(self.added),
-                              dict(self.labels)))
+                              dict(self.labels), dict(self.moved)))
 
     def undo(self) -> bool:
         if not self._history:
             return False
-        self.removed, self.kept, self.added, self.labels = self._history.pop()
+        (self.removed, self.kept, self.added, self.labels,
+         self.moved) = self._history.pop()
         self.unsaved = True
         return True
 
@@ -152,17 +174,93 @@ class Session:
 
     @property
     def corrections(self) -> int:
-        return len(self.removed) + len(self.kept) + len(self.added)
+        by_hand = {i + 1 for i in self.kept} | {p.ident for p in self.added}
+        return len(self.removed) + len(by_hand | set(self.moved))
 
     def remove(self, idents: Iterable[int]) -> None:
         self._remember()
         for ident in idents:
+            self.moved.pop(ident, None)
             i = ident - 1
             if i < len(self.candidates.at):
                 self.removed.add(i)
                 self.kept.discard(i)
             else:
                 self.added = [p for p in self.added if p.ident != ident]
+
+    def _height(self, ppm: Sequence[float]) -> float:
+        place = [int(np.clip(round(float(a.point(x))), 0, a.size - 1))
+                 for a, x in zip(self.spectrum.axes, ppm, strict=True)]
+        return float(self.spectrum.data[tuple(place)])
+
+    def move(self, ident: int, ppm: Sequence[float]) -> None:
+        """Put a peak exactly there; its number and label stay."""
+        self._remember()
+        self.moved[ident] = tuple(float(x) for x in ppm)
+        if ident <= len(self.candidates.at):         # stays, whatever the score
+            self.kept.add(ident - 1)
+
+    def to_top(self, idents: Iterable[int]) -> list[int]:
+        """np: put peaks on the nearest top; returns those that changed place.
+
+        One undo step for all. A peak stays where it is when it is on a top
+        already, or when no top without a peak of its own is close.
+        """
+        shown = {p.ident: np.array(p.ppm) for p in self.peaks().peaks}
+        new = {}
+        for ident in sorted(set(idents) & shown.keys()):
+            others = [at for i, at in shown.items() if i != ident]
+            top = self._nearest_top(shown[ident], np.array(others),
+                                    self._is_negative(ident, tuple(shown[ident])))
+            if top is not None and (np.abs(top - shown[ident]) > 0.05 * self.scale).any():
+                new[ident] = shown[ident] = top
+        if new:
+            self._remember()
+            for ident, top in new.items():
+                self.moved[ident] = tuple(float(x) for x in top)
+                if ident <= len(self.candidates.at):
+                    self.kept.add(ident - 1)
+        return list(new)
+
+    def _is_negative(self, ident: int, ppm: Sequence[float]) -> bool:
+        if ident <= len(self.candidates.at):       # wherever it has been moved to
+            return bool(self.candidates.heights[ident - 1] < 0)
+        return self._height(ppm) < -self.floor * self.noise
+
+    def _nearest_top(self, ppm: np.ndarray, others: np.ndarray,
+                     negative: bool) -> np.ndarray | None:
+        data, axes = self.spectrum.data, self.spectrum.axes
+        widths = np.asarray(self.candidates.widths, dtype=float)
+        at = np.array([float(a.point(x)) for a, x in zip(axes, ppm, strict=True)])
+        reach = np.ceil(widths * TOP_WIDTHS).astype(int) + 1
+        middle = np.round(at).astype(int)
+        low = np.maximum(middle - reach, 0)
+        high = np.minimum(middle + reach + 1, data.shape)
+        if (high - low < 3).any():
+            return None
+        box = data[tuple(slice(a, b) for a, b in zip(low, high, strict=True))]
+        size = np.maximum(-box if negative else box, 0)
+        tops = local_maxima(size, self.floor * self.noise)
+        # the rim of the box is no top: it may rise further outside
+        edge = ((tops == 0) & (low > 0)) | ((tops == np.array(box.shape) - 1)
+                                            & (high < data.shape))
+        tops = tops[~edge.any(axis=1)]
+        if not len(tops):
+            return None
+        strength = size[tuple(tops.T)]
+        fine = refine(size, tops) + low
+        found = np.column_stack([a.ppm(fine[:, d]) for d, a in enumerate(axes)])
+        for i in np.argsort(np.linalg.norm((fine - at) / widths, axis=1)):
+            if np.linalg.norm((fine[i] - at) / widths) > TOP_WIDTHS:
+                break
+            # a ripple on a peak's side: the peak itself is meant
+            beside = np.linalg.norm((fine - fine[i]) / widths, axis=1) < SNAP_WIDTHS
+            best = int(np.argmax(np.where(beside, strength, 0)))
+            if not len(others) or (np.linalg.norm(
+                    (others - found[best]) / self.scale, axis=1) > 0.3).all():
+                top: np.ndarray = found[best]
+                return top
+        return None
 
     def add(self, ppm: Sequence[float]) -> int:
         """Add the peak at a position; returns its number.
@@ -227,15 +325,15 @@ class Session:
         Candidates outside what was looked at (excluded ranges, the other
         sign, below the height limit) are left out: nobody judged them.
         """
-        c, s = self.candidates, self.settings
-        judged = np.abs(c.heights) >= s.min_snr * c.noise
-        if s.signs != "both":
-            judged &= (c.heights > 0) == (s.signs == "positive")
-        for d, high, low in s.excluded:
-            judged &= ~((self._ppm[:, d] <= max(high, low))
-                        & (self._ppm[:, d] >= min(high, low)))
+        judged = self._considered()
         judged[list(self.kept | self.removed)] = True
-        return c.features[judged], self.shown()[judged]
+        for ident, ppm in self.moved.items():
+            # moved off its candidate: that place is no peak, nor surely none
+            i = ident - 1
+            if i < len(judged) and np.linalg.norm(
+                    (self._ppm[i] - ppm) / self.scale) > SNAP_WIDTHS / 2:
+                judged[i] = False
+        return self.candidates.features[judged], self.shown()[judged]
 
 
 def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,

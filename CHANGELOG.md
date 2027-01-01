@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.9.46 - 2027-01-01 (test build -- not published until confirmed)
+
+### Added: the PP window and the plot work as one
+
+Asked for: "I want to have [them] properly synchronized", "zoom and counter in
+PP canvas should exactly the same way as Helspin main canvas".
+
+- **The map in the PP window is HelSpin's own plot**, not a second version of
+  it: same wheel (contour height, no zoom), X zoom and Y zoom, Full, Left,
+  Right, range boxes, contour settings, colours and right-click menu. Dragging
+  no longer moves the map.
+- **Range, contours and colours follow in both directions** between the PP
+  window and the plot, for a spectrum that is on the plot.
+- **Peaks are drawn on HelSpin's plot**, and can be selected, added
+  (double-click or hp in the right-click menu), moved and deleted (Delete or
+  dp) there as well. They stay visible when the PP window is closed.
+- **Peaks can be moved**: hold Ctrl (Cmd on a Mac) and drag the peak, or choose
+  **mp** in the right-click menu and click the new place; Esc gives up. The
+  number and the label stay, Undo brings the peak back.
+- **np: to the nearest top**: in the right-click menu and as a button, moves one
+  peak or all selected ones to the nearest highest point, in one undo step. A
+  top that already has a peak is not taken twice. Prototype.
+- **The least score is found for each spectrum** from its own scores. Moving
+  the slider switches to the value set by hand; ticking **Auto** goes back.
+  Weak spectra gain most: with noise added to three HSQCs the mean F1 rose from
+  0.39 (fixed 0.35) to 0.63.
+
+- **Peak lists know the kind of spectrum**: the Bruker pulse program, nuclei and
+  field are saved in `.json`, `.csv`, TopSpin (PeakPickDetails) and XEASY (a
+  comment line) lists and with Keep as checked, for training by spectrum type
+  later. Sparky lists have no place for them.
+
+### Fixed: wrong 1H ppm in the PP window for partly stored spectra
+
+- When only part of the 1H width is stored (STSI, as in most HSQCs cut at the
+  water), 0.9.45 applied the cut twice: the map and the 1H ppm of the PP window
+  and of saved lists were compressed. **Lists saved with 0.9.45 from such
+  spectra should be saved again.** The picking itself was not affected.
+
+### Fixed: one peak, two crosses
+
+- A place where only the probability has a maximum, closer than half a peak
+  width to a stronger peak, is that same peak and is no longer listed.
+
+### Fixed: PP… showed another spectrum than the plot
+
+Reported on 0.9.45: "why helspin and PP module spectra does not match, open
+other spectra". A row clicked in the explorer after plotting won over the plot.
+
+- **PP… always shows the spectrum selected in Loaded spectra.** The explorer
+  counts only when no 2D is plotted (also the way to open a 3D).
+- **An open PP window follows** when another spectrum is selected there.
+- **Spectrum list in the PP window** to switch between the plotted spectra and
+  those opened in it. Corrections and settings of each are kept.
+- A spectrum with other nuclei starts from the usual settings again.
+- "Leave out" works only when the direct dimension is 1H.
+- Pick peaks reads the spectrum from the disk again, in case it was reprocessed.
+- On 2D spectra other than 1H-15N the window says that MR-Ai was not checked
+  on them.
+- The score slider is no longer tiny on macOS.
+
 ## 0.9.45 - 2027-01-01 (test build -- not published until confirmed)
 
 ### Added: automatic peak picking (PP…)

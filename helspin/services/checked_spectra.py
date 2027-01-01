@@ -44,7 +44,8 @@ def save_checked(folder: Path, session: Session) -> Path:
             handle, features=features.astype(np.float32), is_peak=is_peak,
             measured=np.array(FEATURES), corrections=session.corrections,
             spectrum=session.spectrum.data.astype(np.float32), noise=session.noise,
-            axes=json.dumps(axes), peaks=to_json(session.peaks()))
+            axes=json.dumps(axes),
+            pulse_program=session.spectrum.pulse_program, peaks=to_json(session.peaks()))
     os.replace(part, target)
     return target
 

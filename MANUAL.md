@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.45
+Version 0.9.46
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -828,18 +828,22 @@ several saturation fields, which is not attempted.
 ## PP window (peak picking)
 
 **PP…** on the toolbar, next to TRACT…, or **File → PP (peak picking)…**, picks the peaks of one
-processed 2D or 3D spectrum: the 2D selected on the plot or the experiment
-selected in the explorer, whichever was clicked last. An experiment can also be
-dragged in from the explorer, and **Open…** reads Bruker folders, NMRPipe
+processed 2D or 3D spectrum: the 2D selected in **Loaded spectra**. When no 2D
+is on the plot, the 2D or 3D selected in the explorer is opened. While the
+window is open it follows the selection in Loaded spectra, and **Spectrum** at
+its top switches between the plotted spectra and those opened in it; each keeps
+its corrections until HelSpin is closed. An experiment can also be dragged in
+from the explorer (a 3D, for example), and **Open…** reads Bruker folders, NMRPipe
 spectra stored in one file, and XEASY spectra (`.16` with its `.param`). The
 spectrum must already be processed (`2rr` or `3rrr`).
 
 Picking starts by itself. It takes a few seconds for a 2D and up to about a
 minute for a 3D, and can be stopped.
 
-- **Least score** decides how sure a peak must be. Left gives more peaks,
-  including doubtful ones; right gives only the surest. It acts at once, and
-  peak numbers do not change when it is moved.
+- **Least score** decides how sure a peak must be. HelSpin finds it for each
+  spectrum (**Auto**). Move the slider to change it: left gives more peaks,
+  including doubtful ones; right gives only the surest. Tick **Auto** to return
+  to the value found. It acts at once, and peak numbers do not change.
 - **Height / noise**, **Sign** and **Leave out** (a range of the direct
   dimension, for example around water) also act at once. Only positive peaks
   are shown unless Sign says otherwise.
@@ -848,35 +852,46 @@ minute for a 3D, and can be stopped.
 
 ![The PP window](docs/img/pp_window.png)
 
-On the map, found peaks are red **+**, peaks added by hand black **×**, and
-selected ones have an orange ring.
+The map is HelSpin's own plot and is used the same way: the wheel changes the
+contour height; with **X zoom** or **Y zoom** on, the wheel zooms and a box can
+be dragged; **Full** shows everything. When the spectrum is also on the main
+plot, range, contours and colours are kept the same in both, whichever you
+change.
+
+Found peaks are red **+**, peaks added or moved by hand red **×**, and selected
+ones have an orange ring. They are drawn on the main plot too, and everything
+below works in either place while the PP window is open.
 
 | | |
 |---|---|
-| Double-click | add a peak at the nearest top |
-| Click, Ctrl+click | select a peak, select several |
-| Delete | remove the selected peaks |
+| Double-click, or **hp** in the right-click menu | add a peak at the nearest top |
+| Ctrl+drag a peak (Mac: Cmd+drag) | move it exactly there |
+| **mp** in the right-click menu, then click | move that peak to the click; Esc: leave it |
+| **np** in the right-click menu, or **To top (np)** | move that peak, or all selected ones, to the nearest highest point, at most three peak widths away; a top that already has a peak is not used |
+| Click, Ctrl+click (Mac: Cmd+click) | select a peak, select several |
+| Delete, or **dp** in the right-click menu | remove the selected peaks, or that peak |
 | Ctrl+Z | undo the last correction |
 | Double-click a table row | centre the map on that peak |
-| Right-click | add, remove, save or copy the image |
 
 A 3D is listed in the table and not drawn.
 
 **Save list…** writes the peaks shown, for CYANA / XEASY (`.peaks`), Sparky
 (`.list`), TopSpin (`.xml`), as a table (`.csv`) or as HelSpin's own file
-(`.json`). Peaks are unassigned; a typed label is written as a comment or an
+(`.json`). The Bruker pulse program, nuclei and field are written too, except in
+Sparky lists, which have no place for them. Peaks are unassigned; a typed label is written as a comment or an
 annotation. **Compare…** lays another `.peaks` or `.json` list of the same
 spectrum over the map as green squares and counts what agrees.
 
 **Keep as checked** copies the spectrum and its peaks into HelSpin's own folder
-once you have corrected them, as training material for later versions. The
+once you have corrected them, with the pulse program, nuclei and field, as training material for later versions. The
 picker does not learn from them yet.
 
 How good it is: on spectra of three proteins with expert-edited lists, each
 protein scored by a picker that had not seen it, the best agreement (F1) was
 0.94 to 0.96 for the 15N HSQCs. 3D spectra are harder, and noisy ones clearly
-worse: check them. In a 2D, a weak peak among strong ones often scores below
-the starting value: lower Least score to see it. Spectra of other kinds have not been tested.
+worse: check them. In a 2D, a weak peak among strong ones can score below
+the value found: lower Least score to see it. On very noisy spectra Auto finds
+far more of the peaks than a fixed value, but also lets some noise through. Spectra of other kinds have not been tested.
 
 ---
 

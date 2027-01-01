@@ -46,3 +46,30 @@ class Ranker:
 def design(features: np.ndarray, mean: np.ndarray, scale: np.ndarray) -> np.ndarray:
     z = np.clip((np.asarray(features, dtype=float) - mean) / scale, -8, 8)
     return np.column_stack([z, np.ones(len(z))])
+
+
+USUAL_CUT, LOWEST_CUT, HIGHEST_CUT = 0.35, 0.002, 0.99
+SURE = 0.5                # never cut away by itself: more likely a peak than not
+
+
+def automatic_cut(scores: np.ndarray) -> float:
+    """The score that best parts one spectrum's candidates into two groups.
+
+    Peaks and noise form two heaps of log-odds; the cut goes where the spread
+    between the heaps is largest (Otsu's rule for splitting a histogram). It
+    needs no fixed level, which matters for weak spectra: there every score is
+    low, and the usual 0.35 would keep next to nothing (HANDOFF.md has the
+    comparison).
+    """
+    p = np.clip(np.asarray(scores, dtype=float), 1e-5, 1 - 1e-5)
+    z = np.sort(np.clip(np.log(p / (1 - p)), -6, 6))
+    n = len(z)
+    if n < 8:                                     # too few to see two heaps
+        return USUAL_CUT
+    low = np.arange(3, n - 3)                     # at least three on each side
+    total = np.cumsum(z)
+    below = total[low - 1] / low
+    above = (total[-1] - total[low - 1]) / (n - low)
+    k = int(low[np.argmax(low * (n - low) * (below - above) ** 2)])
+    middle = (z[k - 1] + z[k]) / 2
+    return float(np.clip(1 / (1 + np.exp(-middle)), LOWEST_CUT, SURE))

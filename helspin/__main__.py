@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -77,8 +78,9 @@ TRACT_TIP = (
 
 
 PEAKS_TIP = (
-    "Automatic peak picking (MR-Ai) of the selected 2D, or of a 2D or 3D\n"
-    "selected in the explorer, in its own window."
+    "Automatic peak picking (MR-Ai) of the 2D selected in Loaded spectra, in\n"
+    "its own window. With no 2D on the plot: of the 2D or 3D selected in the\n"
+    "explorer."
 )
 
 
@@ -285,6 +287,11 @@ class MainWindow(QMainWindow):
         self._spectrum_list.rowPressed.connect(self._on_plot_picked)
         self._spectrum_list.selectionChanged.connect(self._on_plot_picked)
         self._sync_tract_button()
+        self._peaks_followed = None
+        self._peaks_panel = None
+        for signal in (self._canvas.tracesChanged, self._canvas.historyChanged,
+                       self._spectrum_list.selectionChanged):
+            signal.connect(self._sync_peaks_panel)
 
         if not self._browser.data_roots():
             self.statusBar().showMessage(
@@ -640,17 +647,79 @@ class MainWindow(QMainWindow):
         panel.activateWindow()
 
     def _peaks_target(self):
-        """The spectrum PP… opens: the 2D selected on the plot or the one
-        dataset selected in the explorer, whichever was clicked last."""
-        on_plot = None
+        """The spectrum PP… opens: always the one on the plot, as selected in
+        Loaded spectra. The explorer counts only when no 2D is plotted: in
+        0.9.45 a row clicked there last won, and PP showed another spectrum
+        than HelSpin (reported)."""
+        plotted = self._plotted_2d()
+        if plotted:
+            return self._selected_2d() or next(iter(plotted))
+        return self._single_selected_dataset()
+
+    def _plotted_2d(self) -> dict:
+        return {Path(t.path): t.label for t in self._canvas.traces
+                if t.is_2d and not t.is_difference and t.path is not None}
+
+    def _selected_2d(self):
         index, traces = self._canvas.selected_index(), self._canvas.traces
-        if index is not None and 0 <= index < len(traces):
-            trace = traces[index]
-            if trace.is_2d and not trace.is_difference and trace.path is not None:
-                on_plot = Path(trace.path)
-        if on_plot is not None and not self._tract_from_explorer:
-            return on_plot
-        return self._single_selected_dataset() or on_plot
+        if index is None or not 0 <= index < len(traces) or traces[index].path is None:
+            return None
+        path = Path(traces[index].path)
+        return path if path in self._plotted_2d() else None
+
+    def _sync_peaks_panel(self, *_args) -> None:
+        """An open PP window follows the selection in Loaded spectra."""
+        panel = getattr(self, "_peaks_panel", None)
+        if panel is None or not panel.isVisible():
+            return
+        panel.set_plotted(self._plotted_2d())
+        selected = self._selected_2d()
+        # only when the selection moves: redraws must not pull the window away
+        # from a 3D that was opened in it
+        if selected != self._peaks_followed:
+            self._peaks_followed = selected
+            if selected is not None and not panel.shows(selected):
+                panel.load(selected)
+
+    def _on_peak_moving(self, ident: int) -> None:
+        self.statusBar().showMessage(
+            f"Click where peak {ident} belongs. Esc: leave it where it is."
+            if ident else "")
+
+    def _on_peaks_map_shown(self, path) -> None:
+        """A plotted spectrum is drawn in PP from the plot's own copy of it."""
+        index = self._plot_index(path)
+        if index is None:
+            self._peaks_link.join(None)
+            return
+        self._peaks_panel.plot.show_only(replace(self._canvas.traces[index]))
+        self._peaks_link.join(path)
+
+    def _plot_index(self, path):
+        for index, trace in enumerate(self._canvas.traces):
+            if (trace.is_2d and not trace.is_difference and trace.path is not None
+                    and Path(trace.path) == path):
+                return index
+        return None
+
+    def _show_peak_marks(self) -> None:
+        """The PP window's peaks as crosses on the plot. Those of spectra
+        looked at before stay, in their spectrum's colour."""
+        panel = self._peaks_panel
+        if panel is None or panel.path is None:
+            return
+        self._canvas.set_peak_marks(panel.path, panel.marks())
+        if panel.path != self._peaks_path:
+            self._peaks_path = panel.path
+            self._canvas.set_peak_target(panel.path)
+
+    def _on_peaks_spectrum_chosen(self, path) -> None:
+        """Chosen in the PP window: select it in Loaded spectra too."""
+        index = self._plot_index(path)
+        if index is not None:
+            self._peaks_followed = path
+            self._canvas.select_trace(index)
+            self._sync_spectrum_list()
 
     def _show_peaks(self) -> None:
         """Open the Peaks window (reused, like TRACT) and pick the selection.
@@ -658,6 +727,7 @@ class MainWindow(QMainWindow):
         Imported here so that start-up does not pay for it. The spectrum
         already open is not read again: its corrections would be lost.
         """
+        from .ui.map_link import MapLink
         from .ui.peaks_panel import PeaksPanel
 
         panel = getattr(self, "_peaks_panel", None)
@@ -666,9 +736,34 @@ class MainWindow(QMainWindow):
             panel = PeaksPanel(self)
             panel.setWindowFlag(Qt.Window, True)
             self._peaks_panel = panel
+            self._peaks_path = None
+            canvas = self._canvas
+            panel.spectrumChosen.connect(self._on_peaks_spectrum_chosen)
+            panel.marksChanged.connect(self._show_peak_marks)
+            panel.hidden.connect(lambda: canvas.set_peak_target(None))
+            self._peaks_link = MapLink(canvas, panel.plot, self)
+            panel.mapShown.connect(self._on_peaks_map_shown)
+            for a, b in ((self._adjustment_bar, panel.range_bar),
+                         (panel.range_bar, self._adjustment_bar)):
+                a.zoomModeChanged.connect(b.set_zoom_toggle)
+                a.yZoomModeChanged.connect(b.set_y_zoom_toggle)
+            panel.range_bar.set_zoom_toggle(canvas.zoom_mode())
+            panel.range_bar.set_y_zoom_toggle(canvas.y_zoom_mode())
+            canvas.peakClicked.connect(lambda _path, n, more: panel.toggle(n, more))
+            canvas.peakWanted.connect(lambda _path, f1, f2: panel.add_at_point(f1, f2))
+            canvas.peakUnwanted.connect(lambda _path, n: panel.remove(n))
+            canvas.peakUndoWanted.connect(panel.undo)
+            canvas.peakMoveWanted.connect(lambda _p, n, *at: panel.move_to_point(n, *at))
+            canvas.peakTopWanted.connect(lambda _path, n: panel.to_top(n))
+            canvas.peakMoving.connect(self._on_peak_moving)
         panel.show()
         panel.raise_()
         panel.activateWindow()
+        panel.set_plotted(self._plotted_2d())
+        self._peaks_followed = self._selected_2d()
+        self._canvas.set_peak_target(panel.path)
+        if panel.path in self._plotted_2d():           # changed while PP was closed
+            self._peaks_link.join(panel.path)
         target = self._peaks_target()
         if target is not None and not panel.shows(target):
             panel.load(target)

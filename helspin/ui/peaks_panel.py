@@ -12,14 +12,14 @@ Nothing is written next to the data unless the user saves a list there.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import re
+import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-import contourpy
 import numpy as np
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
+    QSpinBox,
     QSplitter,
     QStackedWidget,
     QTableView,
@@ -67,29 +68,45 @@ from ..domain.peak_list import (
     from_xeasy,
     match,
 )
+from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
-from ..services.peak_picking import DEFAULT_CUT, MR_AI, SIMPLE, Session, Settings, start
-from .cest_panel import IMAGE_DPI, IMAGE_FILTERS, IMAGE_SUFFIXES, _Plot
+from ..services.peak_picking import MR_AI, SIMPLE, Session, Settings, start
+from .adjustment_bar import AdjustmentBar
 from .dataset_model import MIME_DATASET
-from .figure_export import copy_figure_to_clipboard, save_figure
-from .tract_panel import _dspin, _fix_base_dpi
+from .spectrum_canvas import PeakMarks, SpectrumCanvas, Trace
+from .tract_panel import _dspin
 
 NO_DATA_HINT = (
     "No spectrum loaded. Select a processed 2D on the plot, or a 2D or 3D in the "
     "explorer, and press PP\u2026 on the toolbar, or use Open\u2026 here, or drag an "
     "experiment in from the explorer."
 )
-POSITIVE, NEGATIVE = "#3B6EA5", "#8E6BB0"            # contours, kept quiet
-FOUND, BY_HAND, CHOSEN, OTHER = "#D62728", "#111111", "#FF9900", "#1B9E77"
-LEVELS, LEVEL_STEP = 10, 1.45
 MAX_NUMBERS = 400                # more peak numbers in view than this is a smear
-CLICK_PIXELS = 4                 # a press that moved less than this is a click
-PICK_PIXELS = 14                 # how near a click must be to choose a peak
 
 # Jobs are owned by Python, not by Qt; see tract_panel.py.
 _LIVE_JOBS: set = set()
+
+
+CUT_STEPS = 200
+KEY = "Cmd" if sys.platform == "darwin" else "Ctrl"
+HINT = ("Double-click: add a peak.  Click: select.  Delete: remove.  "
+        f"{KEY} + drag a peak, or mp in the right-click menu: move it.  Wheel: "
+        "contour height; with X zoom or Y zoom on, zoom (drag a box).  Full: everything.")
+KEPT_SPECTRA, KEPT_BYTES = 8, 1_000_000_000
+
+
+@dataclass
+class _Opened:
+    """A spectrum opened before, with its corrections, ready to come back."""
+
+    spectrum: PeakSpectrum
+    noise: float
+    session: Session
+    trace: Trace | None                # as drawn here, with its contour settings
+    compared: PeakList | None
+    controls: tuple
 
 
 class _Cancelled(Exception):
@@ -132,166 +149,21 @@ class _Job(QRunnable):
             self.signals.finished.emit(self, result)
 
 
-def contour_lines(spectrum: PeakSpectrum, lowest: float) -> tuple[np.ndarray, np.ndarray]:
-    """(positive, negative) contours of a 2D as ppm points, NaN between lines."""
-    indirect, direct = spectrum.axes
-    data = spectrum.data
-    generator = contourpy.contour_generator(
-        direct.ppm(np.arange(direct.size)), indirect.ppm(np.arange(indirect.size)), data,
-        name="serial", line_type=contourpy.LineType.ChunkCombinedNan)
-    top = float(np.abs(data).max())
-    out = []
-    for sign in (1, -1):
-        parts = []
-        for k in range(LEVELS):
-            level = lowest * LEVEL_STEP ** k
-            if level >= top:
-                break
-            points = generator.lines(sign * level)[0][0]
-            if points is not None:
-                parts += [points, np.full((1, 2), np.nan)]
-        out.append(np.concatenate(parts) if parts else np.empty((0, 2)))
-    return out[0], out[1]
+def _log_odds(p: float) -> float:
+    return math.log(p / (1 - p))
 
 
-def isotope(nucleus: str) -> str:
-    """15N as an axis label; an empty nucleus stays empty."""
-    hit = re.fullmatch(r"(\d+)([A-Za-z]+)", nucleus)
-    return f"$^{{{hit[1]}}}${hit[2]}" if hit else nucleus
+_LOW, _HIGH = _log_odds(LOWEST_CUT), _log_odds(HIGHEST_CUT)
 
 
-class _MapPlot(_Plot):
-    """The contour map with its peaks.
+def from_slider(step: int) -> float:
+    """Slider position -> score, even in log-odds: 0.01 to 0.02 is as large a
+    step as 0.98 to 0.99, and weak spectra live at the low end."""
+    return 1 / (1 + math.exp(-(_LOW + (_HIGH - _LOW) * step / CUT_STEPS)))
 
-    The crosshair is drawn over a stored picture of the map instead of
-    redrawing it: a map has far more lines than the curves ``_Plot`` was made
-    for, and the pointer would lag behind.
-    """
 
-    clicked = Signal(float, float, bool)                 # ppm x, y, add to selection
-    double_clicked = Signal(float, float)
-
-    def __init__(self):
-        super().__init__(wheel_zoom=True)
-        _fix_base_dpi(self)
-        self.x_format, self.y_format = "{:.3f}", "{:.2f}"
-        self._picture = None
-        self._press = None
-        self._marks: list = []
-        self.mpl_connect("draw_event", self._remember_picture)
-        self.mpl_connect("button_press_event", self._pressed)
-        self.mpl_connect("button_release_event", self._released)
-
-    def _remember_picture(self, _event=None) -> None:
-        self._picture = self.copy_from_bbox(self.figure.bbox)
-
-    def clear_crosshair(self, redraw: bool = True) -> None:
-        had = bool(self._crosshair)
-        super().clear_crosshair(redraw=False)
-        if had and redraw and self._picture is not None:
-            self.restore_region(self._picture)
-            self.blit(self.figure.bbox)
-
-    def _crosshair_move(self, event) -> None:
-        quiet, self.draw_idle = self.draw_idle, lambda: None
-        try:
-            super()._crosshair_move(event)
-        finally:
-            self.draw_idle = quiet
-        for artist in self._crosshair:
-            artist.set_animated(True)
-        if self._crosshair and self._picture is not None:
-            self.restore_region(self._picture)
-            for artist in self._crosshair:
-                self.axes.draw_artist(artist)
-            self.blit(self.figure.bbox)
-
-    def _pressed(self, event) -> None:
-        self._press = None
-        if event.button != 1 or event.inaxes is not self.axes:
-            return
-        if event.dblclick:
-            self.double_clicked.emit(float(event.xdata), float(event.ydata))
-        else:
-            self._press = (event.x, event.y)
-
-    def _released(self, event) -> None:
-        press, self._press = self._press, None
-        if press is None or event.xdata is None or event.inaxes is not self.axes:
-            return
-        if math.dist(press, (event.x, event.y)) < CLICK_PIXELS:
-            held = event.guiEvent.modifiers() if event.guiEvent is not None else None
-            more = held is not None and bool(
-                held & (Qt.ControlModifier | Qt.ShiftModifier))
-            self.clicked.emit(float(event.xdata), float(event.ydata), more)
-
-    def show_map(self, spectrum: PeakSpectrum) -> None:
-        """Empty axes over the whole spectrum; the contours follow."""
-        self.clear()
-        self._marks = []
-        self._contours = []
-        indirect, direct = spectrum.axes
-        self.axes.set_xlim(*direct.limits)
-        self.axes.set_ylim(*indirect.limits)
-        self.axes.set_autoscale_on(False)
-        self.axes.set_xlabel(f"{isotope(direct.nucleus)} (ppm)".strip())
-        self.axes.set_ylabel(f"{isotope(indirect.nucleus)} (ppm)".strip())
-        self.axes.set_title(spectrum.name, fontsize=10)
-        self.full_view = (direct.limits, indirect.limits)
-
-    def show_contours(self, lines) -> None:
-        for artist in self._contours:
-            artist.remove()
-        self._contours = [
-            self.axes.plot(points[:, 0], points[:, 1], color=colour, linewidth=0.6,
-                           zorder=1)[0]
-            for points, colour in zip(lines, (POSITIVE, NEGATIVE), strict=True)
-            if len(points)]
-        self.draw_idle()
-
-    def whole(self) -> None:
-        self.axes.set_xlim(*self.full_view[0])
-        self.axes.set_ylim(*self.full_view[1])
-        self.draw_idle()
-        self.zoomed.emit()
-
-    def show_peaks(self, peaks: PeakList, chosen: set[int], numbers: bool,
-                   other: PeakList | None) -> None:
-        for artist in self._marks:
-            with contextlib.suppress(ValueError, NotImplementedError):
-                artist.remove()
-        self._marks = []
-
-        def mark(found, **style):
-            if found:
-                self._marks.append(self.axes.plot(
-                    [p.ppm[1] for p in found], [p.ppm[0] for p in found],
-                    linestyle="none", **style)[0])
-
-        mark([p for p in peaks.peaks if p.origin != HAND],
-             marker="+", markersize=7, color=FOUND, zorder=3)
-        mark([p for p in peaks.peaks if p.origin == HAND],
-             marker="x", markersize=6, color=BY_HAND, zorder=3)
-        mark([p for p in peaks.peaks if p.ident in chosen],
-             marker="o", markersize=12, markerfacecolor="none", markeredgewidth=1.8,
-             color=CHOSEN, zorder=4)
-        if other is not None:
-            mark(other.peaks, marker="s", markersize=8, markerfacecolor="none",
-                 color=OTHER, zorder=2)
-        if numbers:
-            (left, right), (bottom, top) = self.axes.get_xlim(), self.axes.get_ylim()
-            near = [p for p in peaks.peaks
-                    if min(left, right) <= p.ppm[1] <= max(left, right)
-                    and min(bottom, top) <= p.ppm[0] <= max(bottom, top)]
-            if len(near) <= MAX_NUMBERS:
-                for p in near:
-                    text = self.axes.annotate(
-                        p.label or str(p.ident), (p.ppm[1], p.ppm[0]), xytext=(4, 4),
-                        textcoords="offset points", fontsize=7, color="#333333",
-                        clip_on=True, annotation_clip=True, zorder=3)
-                    text.set_in_layout(False)
-                    self._marks.append(text)
-        self.draw_idle()
+def to_slider(score: float) -> int:
+    return round((_log_odds(score) - _LOW) / (_HIGH - _LOW) * CUT_STEPS)
 
 
 class _PeakTable(QAbstractTableModel):
@@ -363,8 +235,8 @@ class _PeakTable(QAbstractTableModel):
             if math.isnan(value):
                 return ""
             n = self.peaks.ndim
-            return (f"{value:.3f}" if column <= n else
-                    f"{value:.1f}" if column == n + 1 else f"{value:.2f}")
+            return (f"{value:.3f}" if column <= n or (column == n + 2 and value < 0.1)
+                    else f"{value:.1f}" if column == n + 1 else f"{value:.2f}")
         if value == HAND:
             return "by hand"
         return "" if value is None else value
@@ -385,6 +257,10 @@ class _PeakTable(QAbstractTableModel):
 class PeaksPanel(QWidget):
     """One spectrum: read, pick, correct, save the list."""
 
+    spectrumChosen = Signal(object)     # path picked in the list, for the main window
+    marksChanged = Signal()             # peaks, selection or labels shown changed
+    hidden = Signal()
+    mapShown = Signal(object)           # path: a map was put on the plot here
     changed = Signal()                  # the peaks shown are up to date (tests too)
 
     def __init__(self, parent=None):
@@ -400,14 +276,12 @@ class PeaksPanel(QWidget):
         self.session: Session | None = None
         self.compared: PeakList | None = None
         self._noise = math.nan
+        self._kept: dict[Path, _Opened] = {}       # oldest first
+        self._plotted: dict[Path, str] = {}
+        self._nuclei: tuple = ()
         self._job: _Job | None = None              # reading or picking
-        self._lines_job: _Job | None = None
         self._closing = False
         self.error = ""
-        self._later = QTimer(self)
-        self._later.setSingleShot(True)
-        self._later.setInterval(150)
-        self._later.timeout.connect(self._draw_lines)
         self._build_ui()
         self._sync()
 
@@ -421,6 +295,14 @@ class PeaksPanel(QWidget):
         menu.addAction("Bruker experiment folder\u2026", self._choose_folder)
         menu.addAction("NMRPipe or XEASY file\u2026", self._choose_file)
         self.btn_open.setMenu(menu)
+
+        self.which = QComboBox()
+        self.which.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.which.setMinimumContentsLength(18)
+        self.which.setToolTip(
+            "The spectrum shown here: the 2D spectra on the plot and those opened in\n"
+            "this window. Corrections are kept when you switch.")
+        self.which.activated.connect(self._which_chosen)
 
         self.method = QComboBox()
         self.method.addItem("MR-Ai (recommended)", MR_AI)
@@ -436,15 +318,21 @@ class PeaksPanel(QWidget):
         self.progress.setVisible(False)
 
         self.cut = QSlider(Qt.Horizontal)
-        self.cut.setRange(1, 99)
-        self.cut.setValue(round(100 * DEFAULT_CUT))
+        self.cut.setRange(0, CUT_STEPS)
+        self.cut.setValue(to_slider(USUAL_CUT))
         self.cut.setToolTip("Left: more peaks, also doubtful ones.\n"
-                            "Right: only the surest peaks.")
+                            "Right: only the surest peaks.\n"
+                            "Moving it switches Auto off.")
+        self.auto_cut = QCheckBox("Auto")
+        self.auto_cut.setChecked(True)
+        self.auto_cut.setToolTip("Find the least score from this spectrum's own scores.\n"
+                                 "Tick it again to go back to that value.")
         self.cut_text = QLabel()
-        self.cut_text.setMinimumWidth(34)
+        self.cut_text.setMinimumWidth(40)
         row = QHBoxLayout()
         row.addWidget(self.cut, 1)
         row.addWidget(self.cut_text)
+        row.addWidget(self.auto_cut)
         self.min_snr = _dspin(2, 10000, 5, 1, 1)
         self.min_snr.setToolTip("Peaks lower than this many times the noise are left out")
         self.signs = QComboBox()
@@ -463,6 +351,8 @@ class PeaksPanel(QWidget):
 
         pick = QGroupBox("Automatic picking")
         form = QFormLayout(pick)
+        # macOS keeps fields at their smallest size otherwise: a tiny slider
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow("Method", self.method)
         form.addRow("Least score", row)
         form.addRow("Height / noise", self.min_snr)
@@ -500,40 +390,64 @@ class PeaksPanel(QWidget):
         self.btn_checked = QPushButton("Keep as checked")
         self.btn_checked.clicked.connect(self._keep_checked)
         edit, files = QHBoxLayout(), QHBoxLayout()
-        for w in (self.btn_remove, self.btn_undo, self.btn_checked):
+        self.btn_top = QPushButton("To top (np)")
+        self.btn_top.setToolTip(
+            "Move the selected peaks to the nearest highest point (lowest for a\n"
+            "negative peak). Ctrl+A in the table selects all.")
+        self.btn_top.clicked.connect(lambda: self.to_top(0))
+        for w in (self.btn_top, self.btn_remove, self.btn_undo):
             edit.addWidget(w)
-        for w in (self.btn_save, self.btn_compare):
+        for w in (self.btn_checked, self.btn_save, self.btn_compare):
             files.addWidget(w)
 
         left = QWidget()
         side = QVBoxLayout(left)
         side.setContentsMargins(0, 0, 0, 0)
-        side.addWidget(self.btn_open)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Spectrum"))
+        top.addWidget(self.which, 1)
+        top.addWidget(self.btn_open)
+        side.addLayout(top)
         side.addWidget(pick)
         side.addWidget(self.table, 1)
         side.addLayout(edit)
         side.addLayout(files)
 
-        self.plot = _MapPlot()
-        self.plot.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.plot.customContextMenuRequested.connect(self._on_plot_menu)
-        self.plot.clicked.connect(self._clicked)
-        self.plot.double_clicked.connect(self.add_at)
-        self.plot.zoomed.connect(self._view_changed)
-        self.lowest = _dspin(1, 100000, 6, 1, 1)
-        self.lowest.setToolTip("Lowest contour, in multiples of the noise")
-        self.lowest.valueChanged.connect(lambda _v: self._later.start())
+        # The very canvas HelSpin's main window uses, so the wheel, the zoom
+        # buttons, the boxes and the contours work as they do there.
+        self.plot = SpectrumCanvas()
+        self.plot.setAcceptDrops(False)            # a drop opens the spectrum here
+        self.plot.peakClicked.connect(lambda _p, n, more: self.toggle(n, more))
+        self.plot.peakWanted.connect(lambda _p, f1, f2: self.add_at_point(f1, f2))
+        self.plot.peakUnwanted.connect(lambda _p, n: self.remove(n))
+        self.plot.peakUndoWanted.connect(self.undo)
+        self.plot.peakMoveWanted.connect(lambda _p, n, *at: self.move_to_point(n, *at))
+        self.plot.peakTopWanted.connect(lambda _p, n: self.to_top(n))
+        self.plot.peakMoving.connect(self.show_moving)
+        self.plot.mapsDrawn.connect(self._show_map_settings)
+
+        self.scale = _dspin(1e-6, 1e9, 1.0, 0.1, 3)
+        self.scale.setToolTip("Contour height, as with the mouse wheel")
+        self.levels = QSpinBox()
+        self.levels.setRange(2, 60)
+        self.factor = _dspin(1.01, 5.0, 1.3, 0.05, 2)
+        self.base = _dspin(0.5, 50.0, 4.0, 0.5, 1)
+        self.base.setToolTip("Lowest contour, as a multiple of the noise level")
+        for box, act in ((self.scale, self.plot.set_y_scale),
+                         (self.levels, self.plot.set_contour_levels),
+                         (self.factor, self.plot.set_contour_factor),
+                         (self.base, self.plot.set_contour_base_sigma)):
+            box.valueChanged.connect(lambda v, act=act: act(0, v))
         self.numbers = QCheckBox("Numbers")
         self.numbers.setToolTip("Write each peak's label, or its number, beside it")
         self.numbers.toggled.connect(self._draw_peaks)
-        whole = QPushButton("Whole spectrum")
-        whole.clicked.connect(lambda: self.spectrum is not None and self.plot.whole())
         bar = QHBoxLayout()
-        for w in (QLabel("Lowest contour / noise"), self.lowest, self.numbers, whole):
+        for w in (QLabel("Y scale"), self.scale, QLabel("Contours"), self.levels,
+                  QLabel("Factor"), self.factor, QLabel("Base \u03c3"), self.base,
+                  self.numbers):
             bar.addWidget(w)
         bar.addStretch(1)
-        self.hint = QLabel("Double-click: add a peak.  Click: select.  Delete: remove.  "
-                           "Wheel: zoom (Shift: vertical).  Drag: move.")
+        self.hint = QLabel(HINT)
         self.hint.setStyleSheet("color: gray")
         self.hint.setWordWrap(True)
         drawn = QWidget()
@@ -542,6 +456,15 @@ class PeaksPanel(QWidget):
         box.addLayout(bar)
         box.addWidget(self.plot, 1)
         box.addWidget(self.hint)
+
+        self.range_bar = AdjustmentBar()
+        self.range_bar.set_mode("2D")
+        self.range_bar.rangeChanged.connect(self.plot.set_f2_range)
+        self.range_bar.f1RangeChanged.connect(self.plot.set_f1_range)
+        self.range_bar.fullRequested.connect(self.plot.full_range)
+        self.range_bar.halfRequested.connect(self.plot.half_range)
+        self.range_bar.zoomModeChanged.connect(self.plot.set_zoom_mode)
+        self.range_bar.yZoomModeChanged.connect(self.plot.set_y_zoom_mode)
         self.message = QLabel(NO_DATA_HINT)
         self.message.setAlignment(Qt.AlignCenter)
         self.message.setWordWrap(True)
@@ -566,8 +489,10 @@ class PeaksPanel(QWidget):
         whole_layout.addWidget(self.summary)
         whole_layout.addWidget(self.note)
         whole_layout.addWidget(split, 1)
+        whole_layout.addWidget(self.range_bar)
 
-        self.cut.valueChanged.connect(self._settings_changed)
+        self.cut.valueChanged.connect(self._cut_moved)
+        self.auto_cut.toggled.connect(self._settings_changed)
         self.min_snr.valueChanged.connect(self._settings_changed)
         self.signs.currentIndexChanged.connect(self._settings_changed)
         self.leave_out.toggled.connect(self._settings_changed)
@@ -590,40 +515,55 @@ class PeaksPanel(QWidget):
         return self._path
 
     def busy(self) -> bool:
-        return (self._job is not None or self._lines_job is not None
-                or self._later.isActive())
+        return self._job is not None
 
     def shows(self, path) -> bool:
         return self._path is not None and Path(path) == self._path and not self.error
 
     def has_unsaved(self) -> bool:
-        return self.session is not None and self.session.unsaved
+        return bool(self._unsaved())
+
+    def _unsaved(self) -> list[str]:
+        """Names of the spectra whose corrections are not in a file."""
+        sessions = {p: o.session for p, o in self._kept.items()}
+        if self.session is not None and self._path is not None:
+            sessions[self._path] = self.session
+        return [s.spectrum.name for s in sessions.values() if s.unsaved]
 
     def settings(self) -> Settings:
         out = ()
-        if self.leave_out.isChecked() and self.spectrum is not None:
+        if (self.leave_out.isChecked() and self.spectrum is not None
+                and self._direct_is_proton()):
             out = ((self.spectrum.ndim - 1, self.out_from.value(), self.out_to.value()),)
-        return Settings(self.method.currentData(), self.cut.value() / 100,
+        return Settings(self.method.currentData(),
+                        None if self.auto_cut.isChecked()
+                        else from_slider(self.cut.value()),
                         self.min_snr.value(), self.signs.currentData(), out)
 
     def _may_discard(self, what: str) -> bool:                    # pragma: no cover
         answer = QMessageBox.question(
-            self, "Peaks", f"Your corrections to this peak list are not saved.\n{what}",
+            self, "PP", f"Your corrections are not saved in a file.\n{what}",
             QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
         return answer == QMessageBox.Discard
 
     def confirm_close(self) -> bool:
         """For the main window's close: may unsaved corrections be lost?"""
-        return not self.has_unsaved() or self._may_discard("Quit without saving it?")
+        return not self.has_unsaved() or self._may_discard(
+            f"Quit without saving {', '.join(self._unsaved())}?")
 
     # --------------------------------------------------------- read and pick
 
-    def load(self, path) -> bool:
-        """Open a spectrum and pick it. False when the user keeps the old one."""
+    def load(self, path, again: bool = False) -> None:
+        """Show a spectrum: as it was left if it was open before, else read and
+        pick it. ``again`` reads it from the disk in any case."""
         path = Path(path)
-        if self.has_unsaved() and not self._may_discard("Open the other spectrum?"):
-            return False
+        self._keep_current()
         self._stop_jobs()
+        if again:
+            self._kept.pop(path, None)
+        elif path in self._kept:
+            self._bring_back(path)
+            return
         self._path = path
         self._last_dir = path.parent
         self.spectrum = self.session = self.compared = None
@@ -638,19 +578,102 @@ class PeaksPanel(QWidget):
             return spectrum, noise_level(spectrum.data)
         self._start(read, self._on_read)
         self.summary.setText(f"{name}: reading\u2026")
-        return True
+        self._fill_which()
+
+    def _controls(self) -> tuple:
+        return (self.method.currentIndex(), self.auto_cut.isChecked(), self.cut.value(),
+                self.min_snr.value(),
+                self.signs.currentIndex(), self.leave_out.isChecked(),
+                self.out_from.value(), self.out_to.value())
+
+    def _set_controls(self, values: tuple) -> None:
+        """Without acting on them: the caller does."""
+        widgets = (self.method, self.auto_cut, self.cut, self.min_snr, self.signs,
+                   self.leave_out,
+                   self.out_from, self.out_to)
+        for widget, value in zip(widgets, values, strict=True):
+            widget.blockSignals(True)
+            if isinstance(widget, QComboBox):
+                widget.setCurrentIndex(value)
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(value)
+            else:
+                widget.setValue(value)
+            widget.blockSignals(False)
+
+    def _keep_current(self) -> None:
+        if self.session is None or self.spectrum is None or self._path is None:
+            return
+        self._kept.pop(self._path, None)
+        self._kept[self._path] = _Opened(self.spectrum, self._noise, self.session,
+                                         self.plot.traces[0] if self.plot.traces
+                                         else None, self.compared, self._controls())
+        # Corrections are never dropped; of the rest only the latest stay.
+        for path in [p for p, o in self._kept.items() if not o.session.unsaved]:
+            size = sum(o.spectrum.data.nbytes for o in self._kept.values())
+            if path == self._path or (len(self._kept) <= KEPT_SPECTRA
+                                      and size <= KEPT_BYTES):
+                break
+            del self._kept[path]
+
+    def _bring_back(self, path: Path) -> None:
+        was = self._kept[path]
+        self._path, self._last_dir, self.error = path, path.parent, ""
+        self.spectrum, self._noise = was.spectrum, was.noise
+        self.session, self.compared = was.session, was.compared
+        self._nuclei = tuple(a.nucleus for a in was.spectrum.axes)
+        self._set_controls(was.controls)
+        self._show_spectrum(was.trace)
+        self._show_list()
+        self._fill_which()
+
+    def set_plotted(self, spectra: dict[Path, str]) -> None:
+        """The 2D spectra on HelSpin's plot, offered in the list."""
+        if spectra != self._plotted:
+            self._plotted = dict(spectra)
+            self._fill_which()
+
+    def _fill_which(self) -> None:
+        names = dict(self._plotted)
+        for path, was in self._kept.items():
+            names.setdefault(path, was.spectrum.name)
+        if self._path is not None:
+            names.setdefault(self._path, self._path.name if self._path.suffix
+                             else dataset_name(self._path))
+        self.which.blockSignals(True)
+        self.which.clear()
+        for path, name in names.items():
+            self.which.addItem(name, str(path))
+        self.which.setCurrentIndex(
+            self.which.findData(str(self._path)) if self._path is not None else -1)
+        self.which.setEnabled(bool(names))
+        self.which.blockSignals(False)
+
+    def _which_chosen(self, index: int) -> None:
+        path = Path(self.which.itemData(index))
+        if path != self._path:
+            self.load(path)
+            self.spectrumChosen.emit(path)
+
+    def _direct_is_proton(self) -> bool:
+        """Water is in the way only there. An unnamed axis may be 1H."""
+        return self.spectrum is None or self.spectrum.axes[-1].nucleus in ("1H", "")
 
     def pick(self) -> None:
         """Pick the loaded spectrum from the beginning."""
         if self.spectrum is None or self._closing:
             return
-        if self.has_unsaved() and not self._may_discard("Pick again from the beginning?"):
+        if not self._may_restart():
             return
         spectrum, settings = self.spectrum, self.settings()
         self.error = ""
         self._start(lambda report: start(spectrum, settings, progress=report),
                     self._on_picked)
         self.summary.setText(f"{spectrum.name}: picking\u2026")
+
+    def _may_restart(self) -> bool:
+        return (self.session is None or not self.session.unsaved
+                or self._may_discard("Pick again from the beginning?"))
 
     def _start(self, work, then) -> None:
         if self._job is not None:
@@ -667,11 +690,9 @@ class PeaksPanel(QWidget):
         self._sync()
 
     def _stop_jobs(self) -> None:
-        self._later.stop()
-        for job in (self._job, self._lines_job):
-            if job is not None:
-                job.cancelled = True
-        self._job = self._lines_job = None
+        if self._job is not None:
+            self._job.cancelled = True
+        self._job = None
 
     def _on_progress(self, job, part: float) -> None:
         if job is self._job:
@@ -701,17 +722,38 @@ class PeaksPanel(QWidget):
 
     def _on_read(self, result) -> None:
         self.spectrum, self._noise = result
+        nuclei = tuple(a.nucleus for a in self.spectrum.axes)
+        if self._nuclei and nuclei != self._nuclei:
+            # What suited one kind of spectrum says nothing about another; the
+            # same kind (a titration) keeps its settings.
+            self._set_controls((self.method.currentIndex(), True, self.cut.value(), 5.0,
+                                0, False, self.out_from.value(), self.out_to.value()))
+        else:
+            # the least score, though, is found anew for every spectrum
+            self._set_controls((self._controls()[0], True, *self._controls()[2:]))
+        self._nuclei = nuclei
+        self._show_spectrum()
+        self.pick()
+
+    def _show_spectrum(self, trace: Trace | None = None) -> None:
+        """Draw the spectrum: as on HelSpin's plot when it is there, else as it
+        was drawn here before, else with the usual settings."""
         if self.spectrum.ndim == 2:
-            self.plot.show_map(self.spectrum)
+            indirect, direct = self.spectrum.axes
+            path = self._path
+            self.plot.show_only(trace or Trace(
+                path=path, label=self.spectrum.name, ppm=np.empty(0),
+                intensity=np.empty(0), color="#000000", is_2d=True,
+                matrix=self.spectrum.data, ppm_f1=indirect.ppm(np.arange(indirect.size)),
+                ppm_f2=direct.ppm(np.arange(direct.size))))
+            self.mapShown.emit(path)
             self.pages.setCurrentIndex(1)
-            self._draw_lines()
         else:
             size = " \u00d7 ".join(map(str, self.spectrum.data.shape))
             self.message.setText(
                 f"{self.spectrum.name} is a 3D ({size} points).\n\n"
                 "It is picked without being drawn; the peaks are in the table.")
             self.pages.setCurrentIndex(0)
-        self.pick()
 
     def _on_picked(self, session: Session) -> None:
         self.session = session
@@ -720,34 +762,10 @@ class PeaksPanel(QWidget):
     def _pick_or_stop(self) -> None:
         if self._job is not None and self.spectrum is not None:
             self._job.cancelled = True
-        elif self.spectrum is not None:
-            self.pick()
-        elif self._path is not None and self._job is None:
-            self.load(self._path)
-
-    def _draw_lines(self) -> None:
-        """Contours, on a worker; the latest request wins."""
-        if self.spectrum is None or self.spectrum.ndim != 2 or self._closing:
-            return
-        spectrum, lowest = self.spectrum, self.lowest.value() * self._noise
-        job = _Job(lambda _report: contour_lines(spectrum, lowest))
-        job.signals.finished.connect(self._on_lines)
-        job.signals.failed.connect(self._on_lines_failed)
-        self._lines_job = job
-        _LIVE_JOBS.add(job)
-        self._pool.start(job)
-
-    def _on_lines(self, job, lines) -> None:
-        _LIVE_JOBS.discard(job)
-        if job is self._lines_job and not self._closing:
-            self._lines_job = None
-            self.plot.show_contours(lines)
-
-    def _on_lines_failed(self, job, message: str) -> None:
-        _LIVE_JOBS.discard(job)
-        if job is self._lines_job and not self._closing:
-            self._lines_job = None
-            self.note.setText(f"The contours could not be drawn: {message}")
+        elif self._path is not None and self._job is None and self._may_restart():
+            if self.session is not None:
+                self.session.unsaved = False
+            self.load(self._path, again=True)      # it may have been reprocessed
 
     # ------------------------------------------------------------ the choice
 
@@ -757,6 +775,12 @@ class PeaksPanel(QWidget):
             now.method = self.session.method
             self.session.settings = now
         self._show_list()
+
+    def _cut_moved(self, *_args) -> None:
+        self.auto_cut.blockSignals(True)
+        self.auto_cut.setChecked(False)
+        self.auto_cut.blockSignals(False)
+        self._settings_changed()
 
     def _method_changed(self, *_args) -> None:
         self._sync()
@@ -793,12 +817,92 @@ class PeaksPanel(QWidget):
 
     def _draw_peaks(self, *_args) -> None:
         if self.spectrum is not None and self.spectrum.ndim == 2:
-            self.plot.show_peaks(self.model.peaks, self.selected(),
-                                 self.numbers.isChecked(), self.compared)
+            self.plot.set_peak_marks(self._path, self.marks())
+            self.plot.set_peak_target(self._path)
+        self.marksChanged.emit()
 
-    def _view_changed(self) -> None:
-        if self.numbers.isChecked():              # which numbers fit has changed
-            self._draw_peaks()
+    def _show_map_settings(self) -> None:
+        """The boxes around the map show what the map shows."""
+        if not self.plot.traces:
+            return
+        trace = self.plot.traces[0]
+        for box, value in ((self.scale, trace.y_scale),
+                           (self.levels, trace.contour_levels),
+                           (self.factor, trace.contour_factor),
+                           (self.base, trace.contour_base_sigma)):
+            if not box.hasFocus() or box.value() != value:
+                box.blockSignals(True)
+                box.setValue(value)
+                box.blockSignals(False)
+        view = self.plot.map_view()
+        if view is not None:
+            self.range_bar.set_range(*view[0])
+            self.range_bar.set_f1_range(*view[1])
+
+    def marks(self) -> PeakMarks | None:
+        """The peaks as HelSpin's own plot draws them."""
+        if self.session is None or self.spectrum is None or self.spectrum.ndim != 2:
+            return None
+        found, chosen = self.model.peaks.peaks, self.selected()
+        ppm = np.array([p.ppm for p in found], dtype=float).reshape(-1, 2)
+        points = np.column_stack([a.point(ppm[:, d])
+                                  for d, a in enumerate(self.spectrum.axes)])
+        other = None
+        if self.compared is not None:
+            ppm = np.array([p.ppm for p in self.compared.peaks], dtype=float)
+            other = np.column_stack([a.point(ppm[:, d])
+                                     for d, a in enumerate(self.spectrum.axes)])
+        named = self.numbers.isChecked() and len(found) <= MAX_NUMBERS
+        return PeakMarks(points, [p.ident for p in found],
+                         np.array([p.origin == HAND for p in found], dtype=bool),
+                         np.array([p.ident in chosen for p in found], dtype=bool),
+                         [(p.label or str(p.ident)) if named else "" for p in found],
+                         other, [p.ppm for p in found])
+
+    def add_at_point(self, f1: float, f2: float) -> None:
+        """Add a peak where HelSpin's plot was clicked."""
+        if self.spectrum is not None and self.spectrum.ndim == 2:
+            indirect, direct = self.spectrum.axes
+            self.add_at(float(direct.ppm(f2)), float(indirect.ppm(f1)))
+
+    def move_to_point(self, ident: int, f1: float, f2: float) -> None:
+        if (self.session is not None and self._job is None
+                and any(p.ident == ident for p in self.model.rows)):
+            indirect, direct = self.spectrum.axes
+            self.session.move(ident, (float(indirect.ppm(f1)), float(direct.ppm(f2))))
+            self._show_list()
+            self.select({ident})
+
+    def to_top(self, ident: int) -> None:
+        """np, for one peak or for the selected ones (0)."""
+        chosen = {ident} if ident else self.selected()
+        if self.session is None or self._job is not None or not chosen:
+            return
+        moved = self.session.to_top(chosen)
+        before = self.selected() | chosen
+        self._show_list()
+        self.select(before)
+        self.hint.setText(f"{len(moved)} of {len(chosen)} moved to the nearest top; the "
+                          "others are on one or have none free nearby."
+                          if len(moved) < len(chosen) else HINT)
+
+    def show_moving(self, ident: int) -> None:
+        self.hint.setText(f"Click where peak {ident} belongs.  Esc: leave it where it is."
+                          if ident else HINT)
+        self.hint.setStyleSheet("color: #B25000; font-weight: bold" if ident
+                                else "color: gray")
+
+    def toggle(self, ident: int, more: bool) -> None:
+        """A click: ``ident`` 0 is beside every peak."""
+        before = self.selected() if more else set()
+        self.select(before ^ {ident} if ident else before)
+
+    def remove(self, ident: int) -> None:
+        """One peak, or the selected ones for 0."""
+        if ident:
+            self._remove_one(ident)
+        else:
+            self.remove_selected()
 
     def _selection_changed(self, *_args) -> None:
         self._draw_peaks()
@@ -808,13 +912,26 @@ class PeaksPanel(QWidget):
         """Buttons and the lines of text, from the state."""
         s, working = self.session, self._job is not None
         picking = working and self.spectrum is not None
-        self.cut_text.setText(f"{self.cut.value() / 100:.2f}")
-        self.cut.setEnabled(self.method.currentData() == MR_AI)
+        value = from_slider(self.cut.value())
+        if s is not None and s.method == MR_AI and s.settings.cut is None:
+            value = s.cut
+            self.cut.blockSignals(True)
+            self.cut.setValue(to_slider(value))
+            self.cut.blockSignals(False)
+        self.cut_text.setText(f"{value:.2f}" if value >= 0.1 else f"{value:.3f}")
+        for w in (self.cut, self.auto_cut):
+            w.setEnabled(self.method.currentData() == MR_AI)
         self.btn_pick.setText("Stop" if picking else "Pick peaks")
         self.btn_pick.setEnabled(self.spectrum is not None
                                  or (self._path is not None and not working))
+        self.range_bar.set_enabled_for_figure(
+            self.spectrum is not None and self.spectrum.ndim == 2)
+        proton = self._direct_is_proton()
+        for w in (self.leave_out, self.out_from, self.out_to):
+            w.setEnabled(proton)
         self.progress.setVisible(picking)
         self.btn_remove.setEnabled(s is not None and bool(self.selected()))
+        self.btn_top.setEnabled(s is not None and bool(self.selected()))
         self.btn_undo.setEnabled(s is not None and s.can_undo)
         self.btn_save.setEnabled(s is not None and bool(self.model.rows))
         self.btn_compare.setEnabled(s is not None)
@@ -843,6 +960,10 @@ class PeaksPanel(QWidget):
                              if s.method == SIMPLE else
                              f"MR-Ai looks only at heights above {s.floor:g} times "
                              "the noise.")
+            if (s.method == MR_AI and s.spectrum.ndim == 2
+                    and {a.nucleus for a in s.spectrum.axes} - {""} != {"15N", "1H"}):
+                notes.append("MR-Ai scores were checked only on 1H-15N 2D spectra; "
+                             "here, check the peaks by eye.")
         elif self._path is None:
             self.summary.setText("")
         elif not working:
@@ -881,38 +1002,18 @@ class PeaksPanel(QWidget):
             # after the editor has closed: a reset under it would crash Qt
             QTimer.singleShot(0, self._show_list)
 
-    def _near(self, x: float, y: float):
-        """The peak under the pointer, judged on the screen, or None."""
-        if not self.model.rows:
-            return None
-        to_screen = self.plot.axes.transData.transform
-        here = to_screen((x, y))
-        at = to_screen([(p.ppm[1], p.ppm[0]) for p in self.model.rows])
-        far = np.hypot(*(at - here).T)
-        i = int(np.argmin(far))
-        reach = PICK_PIXELS * float(self.plot.devicePixelRatioF() or 1.0)
-        return self.model.rows[i].ident if far[i] <= reach else None
-
-    def _clicked(self, x: float, y: float, more: bool) -> None:
-        ident = self._near(x, y)
-        before = self.selected() if more else set()
-        self.select(before ^ {ident} if ident is not None else before)
-
     def _go_to_row(self, index: QModelIndex) -> None:
         """Double-click on a row: centre the map on the peak, zoomed in."""
         if (self.spectrum is None or self.spectrum.ndim != 2
                 or index.column() == self.model.columnCount() - 1):
             return
-        y, x = self.model.rows[index.row()].ppm
-        for centre, get, put, full in (
-                (x, self.plot.axes.get_xlim, self.plot.axes.set_xlim,
-                 self.plot.full_view[0]),
-                (y, self.plot.axes.get_ylim, self.plot.axes.set_ylim,
-                 self.plot.full_view[1])):
-            a, b = get()
-            half = math.copysign(min(abs(b - a), abs(full[1] - full[0]) / 5) / 2, b - a)
-            put(centre - half, centre + half)
-        self._draw_peaks()
+        peak = self.model.rows[index.row()].ppm
+        view, wide = self.plot.map_view(), (self.plot.f2_bounds(), self.plot.f1_bounds())
+        new = []
+        for centre, (a, b), (high, low) in zip(reversed(peak), view, wide, strict=True):
+            half = min(abs(a - b), (high - low) / 5) / 2
+            new.append((centre + half, centre - half))
+        self.plot.set_map_view(*new)
 
     # ---------------------------------------------------------------- saving
 
@@ -1020,64 +1121,11 @@ class PeaksPanel(QWidget):
         self.note.setText("Kept as a checked spectrum. Kept so far: "
                           f"{count_checked(self.checked_folder())}.")
 
-    # ---------------------------------------------------------- the plot menu
-
-    def default_image_name(self) -> str:
-        return f"{self._stem()}_peaks.png"
-
-    def save_image(self, path, dpi: int = IMAGE_DPI) -> Path:
-        path = Path(path)
-        if path.suffix.lower() not in IMAGE_SUFFIXES:
-            path = path.with_name(path.name + ".png")
-        self.plot.clear_crosshair(redraw=False)
-        save_figure(self.plot.figure, path, dpi=dpi)
-        return path
-
-    def copy_image(self, dpi: int = IMAGE_DPI, clipboard=None) -> None:
-        self.plot.clear_crosshair(redraw=False)
-        copy_figure_to_clipboard(self.plot.figure, dpi=dpi, clipboard=clipboard)
-
-    def _image(self, save: bool) -> None:                         # pragma: no cover
-        try:
-            if not save:
-                self.copy_image()
-                return
-            name, chosen = QFileDialog.getSaveFileName(
-                self, "Save plot image",
-                str((self._last_dir or Path.home()) / self.default_image_name()),
-                ";;".join(label for label, _ in IMAGE_FILTERS))
-            if name:
-                path = Path(name)
-                if path.suffix.lower() not in IMAGE_SUFFIXES:
-                    path = path.with_name(
-                        f"{path.name}.{dict(IMAGE_FILTERS).get(chosen, 'png')}")
-                self._last_dir = self.save_image(path).parent
-        except (OSError, ValueError, RuntimeError, ImportError) as exc:
-            QMessageBox.warning(self, "Peaks", f"The image could not be made: {exc}")
-
-    def build_plot_menu(self) -> QMenu:
-        """Menu construction only, so tests can drive it."""
-        menu = QMenu(self)
-        point = self.plot.context_point
-        ready = self.session is not None and self._job is None and point is not None
-        near = self._near(*point) if point is not None else None
-        menu.addAction("Add peak here", lambda: self.add_at(*point)).setEnabled(ready)
-        menu.addAction("Remove this peak", lambda: self._remove_one(near)).setEnabled(
-            ready and near is not None)
-        menu.addSeparator()
-        menu.addAction("Whole spectrum", self.plot.whole)
-        menu.addSeparator()
-        menu.addAction("Save image\u2026", lambda: self._image(True))
-        menu.addAction("Copy image", lambda: self._image(False))
-        return menu
+    # ------------------------------------------------------------------ the map
 
     def _remove_one(self, ident: int) -> None:
         self.session.remove({ident})
         self._show_list()
-
-    def _on_plot_menu(self, pos) -> None:                         # pragma: no cover
-        self.plot.context_point = self.plot.data_point_at(pos)
-        self.build_plot_menu().exec(self.plot.mapToGlobal(pos))
 
     # ------------------------------------------------- opening, drag and drop
 
@@ -1114,7 +1162,13 @@ class PeaksPanel(QWidget):
             path = Path(payload[0]["path"])
         except (ValueError, TypeError, KeyError, IndexError):
             return False
-        return self.load(path)
+        self.load(path)
+        return True
+
+    def hideEvent(self, event) -> None:                         # noqa: N802 (Qt)
+        super().hideEvent(event)
+        if not event.spontaneous():                # closed, not minimised
+            self.hidden.emit()
 
     def shutdown(self) -> None:
         """For the main window's close: no result may arrive after this."""

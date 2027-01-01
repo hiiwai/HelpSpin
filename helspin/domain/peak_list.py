@@ -17,7 +17,7 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 AUTO, HAND = "auto", "hand"
 
@@ -42,6 +42,8 @@ class PeakList:
     peaks: list[Peak] = field(default_factory=list)
     noise: float = 0.0
     spectrum: str = ""                        # where it was picked
+    pulse_program: str = ""                   # Bruker PULPROG: the kind of spectrum
+    mhz: tuple[float, ...] = ()               # of each nucleus
 
     @property
     def ndim(self) -> int:
@@ -49,6 +51,15 @@ class PeakList:
 
     def next_ident(self) -> int:
         return max((p.ident for p in self.peaks), default=0) + 1
+
+    def experiment(self) -> str:
+        """One line for formats with no place of their own for this. The
+        nuclei and field are there because laboratories rename programs."""
+        if not self.pulse_program:
+            return ""
+        nuclei = ", ".join(f"{n} {f:.3f} MHz" for n, f in
+                           zip(self.nuclei, self.mhz, strict=True)) if self.mhz else ""
+        return f"PULPROG {self.pulse_program}" + (f" ({nuclei})" if nuclei else "")
 
     def sorted_by_score(self) -> list[Peak]:
         return sorted(self.peaks, key=lambda p: (
@@ -72,7 +83,8 @@ def from_json(text: str) -> PeakList:
         if data["format"] != "helspin-peaks-1":
             raise PeakListError(f"unknown peak list format {data['format']!r}")
         found = PeakList(tuple(data["nuclei"]), [], float(data["noise"]),
-                         str(data["spectrum"]))
+                         str(data["spectrum"]), str(data.get("pulse_program", "")),
+                         tuple(map(float, data.get("mhz", ()))))
         for p in data["peaks"]:
             score = math.nan if p["score"] is None else float(p["score"])
             found.peaks.append(Peak(int(p["ident"]), tuple(map(float, p["ppm"])),
@@ -106,6 +118,8 @@ def to_xeasy(peaks: PeakList) -> str:
     names = _atom_names(peaks.nuclei)
     lines = [f"# Number of dimensions {peaks.ndim}"]
     lines += [f"#INAME {i + 1} {names[d]}" for i, d in enumerate(order)]
+    if peaks.pulse_program:
+        lines.append(f"# {peaks.experiment()}")
     for p in peaks.peaks:
         shifts = " ".join(f"{p.ppm[d]:7.3f}" for d in order)
         zeros = " ".join(["0"] * peaks.ndim)
@@ -127,11 +141,15 @@ def from_xeasy(text: str, nuclei: Sequence[str],
     n = len(nuclei)
     rows: list[tuple[int, list[float], float, str]] = []
     names: dict[int, str] = {}
+    program = ""
     for line in text.splitlines():
         header = re.match(r"#\s*INAME\s+(\d+)\s+(\S+)", line)
         if header:
             names[int(header[1]) - 1] = header[2]
             continue
+        kind = re.match(r"#\s*PULPROG\s+(\S+)", line)
+        if kind:
+            program = kind[1]
         dims = re.match(r"#\s*Number of dimensions\s+(\d+)", line)
         if dims and int(dims[1]) != n:
             raise PeakListError(f"a {dims[1]}D peak list cannot be used on a {n}D")
@@ -164,7 +182,7 @@ def from_xeasy(text: str, nuclei: Sequence[str],
         return named, inside
 
     best = max(permutations(range(n)), key=fitness)
-    found = PeakList(tuple(nuclei))
+    found = PeakList(tuple(nuclei), pulse_program=program)
     used: set[int] = set()
     for ident, shifts, height, comment in rows:
         if ident in used:
@@ -193,12 +211,14 @@ def to_csv(peaks: PeakList) -> str:
     writer = csv.writer(out, lineterminator="\n")
     top = peaks.ndim
     writer.writerow(["peak", *[f"F{i + 1} {n} (ppm)" for i, n in enumerate(peaks.nuclei)],
-                     "height", "height / noise", "score", "origin", "label"])
+                     "height", "height / noise", "score", "origin", "label",
+                     "pulse program", "MHz"])
     for p in peaks.peaks:
         score = f"{p.score:.3f}" if math.isfinite(p.score) else ""
         snr = f"{abs(p.height) / peaks.noise:.1f}" if peaks.noise > 0 else ""
         writer.writerow([p.ident, *[f"{p.ppm[d]:.4f}" for d in range(top)],
-                         f"{p.height:.6g}", snr, score, p.origin, p.label])
+                         f"{p.height:.6g}", snr, score, p.origin, p.label,
+                         peaks.pulse_program, " ".join(f"{f:.3f}" for f in peaks.mhz)])
     return out.getvalue()
 
 
@@ -208,7 +228,8 @@ def to_topspin(peaks: PeakList) -> str:
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<PeakList>", f"  <PeakList{n}D>",
              f'    <PeakList{n}DHeader creator="HelSpin" '
              f"source={quoteattr(peaks.spectrum)}>",
-             "      <PeakPickDetails/>", f"    </PeakList{n}DHeader>"]
+             f"      <PeakPickDetails>{escape(peaks.experiment())}</PeakPickDetails>",
+             f"    </PeakList{n}DHeader>"]
     for p in peaks.peaks:
         at = " ".join(f'F{i + 1}="{x:.5f}"' for i, x in enumerate(p.ppm))
         note = f" annotation={quoteattr(p.label)}" if p.label else ""

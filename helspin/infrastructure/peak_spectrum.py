@@ -53,6 +53,7 @@ class PeakSpectrum:
     axes: tuple[PpmAxis, ...]         # same order
     path: Path
     name: str
+    pulse_program: str = ""
 
     @property
     def ndim(self) -> int:
@@ -101,15 +102,14 @@ def _bruker(path: Path) -> PeakSpectrum:
         nucleus = strip_jcamp(p.get("AXNUC")) or ""
         if not nucleus and (expno / acquired[key]).is_file():     # TopSpin 1 and older
             nucleus = strip_jcamp(read_acqus(expno / acquired[key]).get("NUC1")) or ""
-        width = _number(p, "SW_p") / mhz
-        # A strip transform (STSI) stores only part of the width; OFFSET
-        # already refers to its first point.
-        full = float(p.get("FTSIZE") or 0)
-        kept = float(p.get("STSI") or 0)
-        if full > 0 and 0 < kept < full and int(kept) == size:
-            width *= kept / full
-        axes.append(PpmAxis(nucleus, size, _number(p, "OFFSET"), width, mhz))
-    return PeakSpectrum(data, tuple(axes), path, dataset_name(path))
+        # OFFSET and SW_p describe the points stored, also of a strip transform
+        # (STSI), where acqus has the full width.
+        axes.append(PpmAxis(nucleus, size, _number(p, "OFFSET"),
+                            _number(p, "SW_p") / mhz, mhz))
+    program = ""
+    if (expno / "acqus").is_file():
+        program = strip_jcamp(read_acqus(expno / "acqus").get("PULPROG")) or ""
+    return PeakSpectrum(data, tuple(axes), path, dataset_name(path), program)
 
 
 def _nmrpipe(path: Path) -> PeakSpectrum:

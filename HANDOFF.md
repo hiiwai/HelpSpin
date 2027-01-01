@@ -1230,6 +1230,64 @@ below the window.
   0.727), so nothing learns yet; "Keep as checked" collects material.
 - **ppm**: one step is SW / SI, TopSpin's rule. `AxisCalibration`, used by the
   plots, spreads SW over SI - 1 steps: up to one point apart at the right edge.
+- **PP shows what the plot shows** (0.9.46): `_peaks_target` prefers Loaded
+  spectra; "the last click wins", right for TRACT, was reported as a mismatch.
+- **One plot class** (0.9.46): the map in PP is a second `SpectrumCanvas`, so
+  nothing about zoom or contours is written twice. `ui/map_link.py` copies the
+  state of one 2D (`map_state` / `take_map_state`) from the canvas acted on to
+  the other after a 60 ms pause. A new per-trace or canvas setting that changes
+  how a map looks belongs in `_ALIKE_TRACE` or `_ALIKE_CANVAS`.
+- **Peaks on a canvas**: `set_peak_marks` (points, not ppm, so the crosses sit
+  on the contours) and the signals `peakClicked`, `peakWanted`,
+  `peakMoveWanted`, `peakUnwanted`. The canvas edits nothing itself; `Session`
+  does. 0.10.0 can use the same ones without the window.
+- **Automatic least score** (`automatic_cut`): Otsu's split of the log-odds of
+  all candidates above 5 x noise, never above 0.5. Held-out proteins, mean F1,
+  fixed 0.35 -> automatic: 2D 0.900 -> 0.907, 3D 0.753 -> 0.761; three HSQCs
+  with noise x5, x15, x40: 0.39 -> 0.63. Choosing the cut of largest expected
+  F1 and re-estimating the share of peaks (EM) were both worse.
+- **Moved peaks**: the candidate stays shown, at the new place. When it went
+  farther than 3/8 of a width, `truth()` leaves the candidate out.
 - **Numbers**: candidates are numbered surest first, so the cut-off slider
   never renumbers a peak.
 - Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).
+
+### Planned: training on the user's own spectra
+
+Discussed with Hideo on 2027-01-01 and asked to be written down, not built yet.
+
+| Step | State |
+|---|---|
+| Keep as checked: spectrum, peaks, measurements and verdict per candidate | built (0.9.45) |
+| Lists and checked spectra carry PULPROG, nuclei and field | built (0.9.46 test build) |
+| Load an existing list as the spectrum's peaks | later |
+| Train button in the PP window | later |
+| Models by spectrum type and sample kind | later |
+
+1. **Load a list as the peaks** (XEASY first; Sparky, TopSpin, CSV if
+   practical), so that lists made elsewhere can be checked and kept. Compare…
+   only shows one. Each listed peak takes the nearest candidate (`Session.add`),
+   after a check for a shift between list and spectrum; what finds no candidate
+   is reported. Unlisted candidates count as "not a peak", so the list must be
+   complete for that spectrum.
+2. **Train** refits the 13-number score (`domain/peak_ranker.py`), not the P3
+   networks: seconds on a laptop, no TensorFlow. Start from the shipped score
+   and let the user's spectra move it.
+   - Test on spectra left out, each in turn, and show the score before and after.
+   - Spectra of one sample (a titration) must be left out together, or the
+     test flatters itself.
+   - Switch only when the left-out spectra get better. The shipped score stays
+     in the package: "Back to the original" is always there.
+   - Refitting on one or two spectra made the next one worse, so ask for more
+     before training; how many is still to be measured.
+3. **By type**: one shared score for everything, and beside it one per type
+   where enough spectra exist: 15N HSQC, HMQC, HMQC-J, 13C HSQC, each for
+   proteins and for small molecules. Used only where it beats the shared one on
+   left-out spectra; otherwise the shared one.
+   - Type from PULPROG, checked against the nuclei, because laboratories rename
+     programs; shown to the user, who can correct it.
+   - **Protein or small molecule is not in the Bruker parameters**: the user
+     has to say it once per sample. Not stored yet.
+   - HMQC-J has in-phase or antiphase splittings in F1: decide first whether a
+     doublet is one peak or two.
+   - The shipped score has only seen 15N HSQC and 3D spectra of proteins.

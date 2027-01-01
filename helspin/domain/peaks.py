@@ -146,6 +146,8 @@ NETWORKS = {2: ("Probability_2D/US/0", "Probability_2D_DZ/US/0"),
             3: ("Probability_3D/0", "Probability_3D_DZ/0")}
 # Widths, in points, of the lines the P3 networks were trained on.
 NATIVE_WIDTH = (2.2, 4.0)                 # indirect, direct
+SAME_PEAK_WIDTHS = 0.5
+FEW_MAXIMA = 100
 MAX_CANDIDATES = 20_000
 MAX_POINTS = 1_500_000
 
@@ -171,6 +173,10 @@ def typical_widths(data: np.ndarray, maxima: np.ndarray) -> np.ndarray:
     width would be taken for that of the peaks.
     """
     strength = np.abs(data[tuple(maxima.T)])
+    if len(maxima) < FEW_MAXIMA:          # few peaks: don't let the noise outvote them
+        clear = strength >= 2 * strength.min()
+        if clear.sum() >= 3:
+            maxima, strength = maxima[clear], strength[clear]
     order = np.argsort(-strength, kind="stable")[:20_000]
     strip = maxima[order, -1] // max(4, data.shape[-1] // 128)
     by_strip = np.argsort(strip, kind="stable")       # strongest first in each
@@ -287,6 +293,12 @@ def find_candidates(data: np.ndarray, weights: Weights, *, min_snr: float = 4.0,
         keep = np.argsort(-strength, kind="stable")[:MAX_CANDIDATES]
         points, at, heights, strength = (v[keep] for v in (points, at, heights, strength))
     features = _measure(data, size, points, at, strength, maps, widths, noise)
+    # The probability can peak a point or two beside the intensity; without a
+    # maximum of its own and this close to a stronger one it is the same peak.
+    own, distance = (features[:, FEATURES.index(name)]
+                     for name in ("own maximum", "distance to neighbour"))
+    single = (own > 0) | (distance >= SAME_PEAK_WIDTHS)
+    points, at, heights, features = (v[single] for v in (points, at, heights, features))
     return Candidates(points=points, at=at, heights=heights,
                       probability=_near_max(maps[0], at), features=features,
                       noise=noise, widths=widths)

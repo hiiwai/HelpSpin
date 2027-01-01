@@ -7,15 +7,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QSettings, Qt
-from PySide6.QtWidgets import QToolBar
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtWidgets import QApplication, QToolBar
 
 import helspin.core.settings as settings_module
 from helspin.__main__ import MainWindow
 from helspin.domain.peak_list import PeakListError, from_json
 from helspin.ui.dataset_model import MIME_DATASET
-from helspin.ui.peaks_panel import PeaksPanel
+from helspin.ui.peaks_panel import PeaksPanel, from_slider, to_slider
 
 from .peak_fixtures import PEAKS, spectrum_2d, write_bruker_2d
 
@@ -28,14 +30,18 @@ def expno(tmp_path_factory):
     return write_bruker_2d(tmp_path_factory.mktemp("d") / "sample" / "7", spectrum_2d())
 
 
+@pytest.fixture(scope="module")
+def second(tmp_path_factory):
+    return write_bruker_2d(tmp_path_factory.mktemp("d") / "sample" / "8",
+                           spectrum_2d(PEAKS[:3]))
+
+
 @pytest.fixture
 def panel(qtbot):
     p = PeaksPanel()
     qtbot.addWidget(p)
     p.show()
     yield p
-    if p.session is not None:
-        p.session.unsaved = False
     p.shutdown()
 
 
@@ -52,10 +58,14 @@ def loaded(panel, expno, qtbot):
 
 
 def _screen(panel, ppm_y, ppm_x):
-    """Widget position of a ppm point."""
-    plot = panel.plot
+    return _at(panel.plot, ppm_y, ppm_x)
+
+
+def _at(canvas, ppm_y, ppm_x):
+    """Position of a ppm point on the drawing inside a SpectrumCanvas."""
+    plot = canvas._canvas
     plot.draw()
-    x, y = plot.axes.transData.transform((ppm_x, ppm_y))
+    x, y = canvas._map_axes[0][0].transData.transform((ppm_x, ppm_y))
     ratio = plot.devicePixelRatioF()
     return QPoint(round(x / ratio), round((plot.figure.bbox.height - y) / ratio))
 
@@ -64,8 +74,7 @@ def test_opening_picks_and_draws(loaded):
     assert loaded.model.rowCount() == POSITIVE
     assert loaded.pages.currentIndex() == 1
     assert loaded.summary.text() == f"sample/7: {POSITIVE} peaks"
-    assert loaded.plot.has_content()
-    left, right = loaded.plot.axes.get_xlim()
+    (left, right), _ = loaded.plot.map_view()
     assert left > right                               # ppm runs right to left
 
 
@@ -83,28 +92,81 @@ def test_controls_act_at_once(loaded):
 
 def test_mouse_select_remove_add(loaded, qtbot):
     at = _screen(loaded, 118.0, 8.2)
-    qtbot.mouseClick(loaded.plot, Qt.LeftButton, pos=at)
+    qtbot.mouseClick(loaded.plot._canvas, Qt.LeftButton, pos=at)
     assert len(loaded.selected()) == 1
     chosen = loaded.selected()
     loaded.remove_selected()
     assert loaded.model.rowCount() == POSITIVE - 1 and not loaded.selected()
     assert loaded.has_unsaved()
-    qtbot.mouseDClick(loaded.plot, Qt.LeftButton, pos=at)
+    qtbot.mouseDClick(loaded.plot._canvas, Qt.LeftButton, pos=at)
     assert loaded.model.rowCount() == POSITIVE and loaded.selected() == chosen
     loaded.undo()
     loaded.undo()
     assert loaded.model.rowCount() == POSITIVE and not loaded.btn_undo.isEnabled()
 
 
-def test_dragging_moves_the_map_and_selects_nothing(loaded, qtbot):
-    at, before = _screen(loaded, 118.0, 8.2), loaded.plot.axes.get_xlim()
-    qtbot.mousePress(loaded.plot, Qt.LeftButton, pos=at)
-    qtbot.mouseMove(loaded.plot, pos=at + QPoint(60, 0))
-    qtbot.mouseRelease(loaded.plot, Qt.LeftButton, pos=at + QPoint(60, 0))
+def _drag(qtbot, plot, a, b, held=Qt.NoModifier):
+    qtbot.mousePress(plot, Qt.LeftButton, held, a)
+    send_move(plot, b, held)
+    qtbot.mouseRelease(plot, Qt.LeftButton, held, b)
+
+
+def send_move(plot, pos, held=Qt.NoModifier):
+    QApplication.sendEvent(plot, QMouseEvent(
+        QEvent.MouseMove, QPointF(pos), plot.mapToGlobal(QPointF(pos)),
+        Qt.NoButton, Qt.LeftButton, held))
+
+
+def _wheel(canvas, up=True):
+    widget = canvas._canvas
+    middle = QPointF(widget.rect().center())
+    QApplication.sendEvent(widget, QWheelEvent(
+        middle, widget.mapToGlobal(middle), QPoint(), QPoint(0, 120 if up else -120),
+        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+
+
+def test_the_wheel_changes_the_contour_height_and_never_zooms(loaded):
+    """Reported: "wheel does zoom x axis should be z ... no xy zoom"."""
+    view = loaded.plot.map_view()
+    _wheel(loaded.plot)
+    assert loaded.scale.value() == pytest.approx(1.1)
+    _wheel(loaded.plot, up=False)
+    assert loaded.scale.value() == pytest.approx(1.0)
+    assert loaded.plot.map_view() == view
+
+
+def test_zoom_buttons_ranges_and_contour_boxes_act_as_on_the_main_plot(loaded, qtbot):
+    full = loaded.plot.map_view()
+    loaded.range_bar.set_zoom_toggle(True)
+    a, b = _screen(loaded, 112.0, 9.0), _screen(loaded, 124.0, 7.8)
+    _drag(qtbot, loaded.plot._canvas, a, b)
+    (left, right), f1 = loaded.plot.map_view()
+    assert (left, right) == pytest.approx((9.0, 7.8), abs=0.02)
+    assert f1 == pytest.approx((124.0, 112.0), abs=0.2)
+    assert loaded.range_bar.current_range() == pytest.approx((left, right), abs=1e-3)
     assert not loaded.selected()
-    assert loaded.plot.axes.get_xlim() != before
-    loaded.plot.whole()
-    assert loaded.plot.axes.get_xlim() == before
+    _wheel(loaded.plot)
+    assert loaded.plot.map_view()[0][0] < left                      # zoomed further in
+    loaded.range_bar.fullRequested.emit()
+    assert loaded.plot.map_view() == full
+    loaded.levels.setValue(5)
+    loaded.factor.setValue(1.6)
+    loaded.base.setValue(7.0)
+    trace = loaded.plot.traces[0]
+    assert (trace.contour_levels, trace.contour_factor, trace.contour_base_sigma) == (
+        5, 1.6, 7.0)
+
+
+def test_the_least_score_is_found_and_can_be_moved(loaded):
+    found = loaded.session.cut
+    assert loaded.auto_cut.isChecked() and loaded.model.rowCount() == POSITIVE
+    assert from_slider(loaded.cut.value()) == pytest.approx(found, rel=0.1)
+    loaded.cut.setValue(loaded.cut.maximum())
+    assert not loaded.auto_cut.isChecked() and loaded.model.rowCount() < POSITIVE
+    loaded.auto_cut.setChecked(True)
+    assert loaded.session.cut == found and loaded.model.rowCount() == POSITIVE
+    for score in (0.01, 0.35, 0.9):
+        assert from_slider(to_slider(score)) == pytest.approx(score, rel=0.05)
 
 
 def test_sorting_keeps_the_selection(loaded):
@@ -122,7 +184,7 @@ def test_labels_are_typed_in_the_table(loaded, qtbot):
     qtbot.waitUntil(lambda: loaded.model.data(loaded.model.index(0, last)) == "G12")
     assert not loaded.model.setData(loaded.model.index(0, 1), "9")
     loaded.numbers.setChecked(True)
-    assert "G12" in {getattr(a, "get_text", str)() for a in loaded.plot._marks}
+    assert "G12" in {getattr(a, "get_text", str)() for a in loaded.plot._peak_artists}
 
 
 def test_saving_and_comparing(loaded, tmp_path):
@@ -142,9 +204,12 @@ def test_saving_and_comparing(loaded, tmp_path):
 
 def test_nothing_is_written_beside_the_data(loaded, expno):
     before = sorted(expno.rglob("*"))
-    loaded.keep_checked()
+    loaded.btn_checked.click()
     assert sorted(expno.rglob("*")) == before
-    assert len(list(loaded.checked_folder().iterdir())) == 1
+    (kept,) = loaded.checked_folder().iterdir()
+    with np.load(kept) as file:                       # so they can be sorted by type
+        assert str(file["pulse_program"]) == "hsqcetfpf3gpsi"
+        assert [a[0] for a in json.loads(str(file["axes"]))] == ["15N", "1H"]
 
 
 def test_changing_the_method_picks_again(loaded, qtbot):
@@ -161,10 +226,57 @@ def test_unsaved_corrections_are_asked_about(loaded, monkeypatch):
     loaded.remove_selected()
     asked = []
     monkeypatch.setattr(loaded, "_may_discard", lambda what: asked.append(what))
-    assert loaded.load(Path("/other")) is False
     loaded.pick()
     assert not loaded.confirm_close()
-    assert len(asked) == 3 and loaded.model.rowCount() == POSITIVE - 1
+    assert len(asked) == 2 and loaded.model.rowCount() == POSITIVE - 1
+
+
+def test_switching_keeps_corrections_and_settings(loaded, second, expno, qtbot):
+    loaded.select({1})
+    loaded.remove_selected()
+    loaded.cut.setValue(to_slider(0.7))
+    loaded.min_snr.setValue(6)
+    loaded.load(second)
+    _idle(qtbot, loaded)
+    assert loaded.model.rowCount() == 3
+    assert loaded.min_snr.value() == 6                   # same nuclei: same settings
+    assert loaded.auto_cut.isChecked()                   # but its own least score
+    loaded.min_snr.setValue(5)
+    assert loaded.has_unsaved()                          # the other one still counts
+    loaded.which.setCurrentIndex(loaded.which.findData(str(expno)))
+    loaded.which.activated.emit(loaded.which.currentIndex())
+    assert not loaded.busy()                             # at once, nothing re-read
+    assert loaded.model.rowCount() == POSITIVE - 1 and not loaded.auto_cut.isChecked()
+    assert loaded.summary.text().startswith("sample/7") and loaded.min_snr.value() == 6
+    loaded.undo()
+    assert loaded.model.rowCount() == POSITIVE
+
+
+def test_another_kind_of_spectrum_starts_from_the_usual_settings(loaded, tmp_path, qtbot):
+    """Reported: 13C-13C with a water range and another spectrum's cut-off."""
+    from dataclasses import replace
+    carbon = spectrum_2d()
+    carbon.axes = tuple(replace(a, nucleus="13C") for a in carbon.axes)
+    loaded.cut.setValue(0)
+    loaded.min_snr.setValue(20)
+    loaded.leave_out.setChecked(True)
+    loaded.load(write_bruker_2d(tmp_path / "sample" / "9", carbon))
+    _idle(qtbot, loaded)
+    assert loaded.auto_cut.isChecked() and loaded.min_snr.value() == 5
+    assert not loaded.leave_out.isEnabled()
+    assert loaded.settings().excluded == ()
+    assert "only on 1H-15N" in loaded.note.text()
+
+
+def test_picking_again_reads_a_reprocessed_spectrum(panel, tmp_path, qtbot):
+    expno = write_bruker_2d(tmp_path / "sample" / "9", spectrum_2d())
+    panel.load(expno)
+    _idle(qtbot, panel)
+    (spectrum_2d(PEAKS[:3]).data * 1000).astype("<i4").tofile(
+        expno / "pdata" / "1" / "2rr")
+    panel.btn_pick.click()
+    _idle(qtbot, panel)
+    assert panel.model.rowCount() == 3
 
 
 def test_stop_and_pick_again(loaded, qtbot):
@@ -199,16 +311,20 @@ def test_drop_from_the_explorer(panel, expno, qtbot):
     assert not panel.handle_mime_data(QMimeData())
 
 
-def test_menu_image_and_crosshair(loaded, tmp_path, qtbot):
-    at = _screen(loaded, 118.0, 8.2)
-    loaded.plot.context_point = loaded.plot.data_point_at(at)
-    actions = {a.text(): a for a in loaded.build_plot_menu().actions()}
-    actions["Remove this peak"].trigger()
-    assert loaded.model.rowCount() == POSITIVE - 1
-    qtbot.mouseMove(loaded.plot, pos=at)
-    assert loaded.plot._crosshair
-    assert loaded.save_image(tmp_path / "map").stat().st_size > 1000
-    assert not loaded.plot._crosshair
+def test_plot_menu_of_the_window(loaded, tmp_path):
+    canvas = loaded.plot
+    _context(canvas, 118.0, 8.2)
+    texts = [a.text() for a in canvas.build_context_menu().actions()]
+    assert "hp: add peak here" in texts and "Save image\u2026" in texts
+    (tmp_path / "a.peaks").write_text(" 1 8.2 118.0 1 U 1.0 0 e 0 0 0\n")
+    loaded.compare(tmp_path / "a.peaks")
+    assert "s" in {a.get_marker() for a in canvas._peak_artists}
+
+
+def _context(canvas, ppm_y, ppm_x):
+    at = _at(canvas, ppm_y, ppm_x)
+    canvas._context_point = canvas._data_point_at(canvas._canvas.mapTo(canvas, at))
+    canvas._context_axes = canvas._axes
 
 
 # -- from the main window ----------------------------------------------------
@@ -248,6 +364,240 @@ def test_the_window_opens_the_2d_on_the_plot_once(window, expno, qtbot):
     window._peaks_action.trigger()                     # brought forward, not re-read
     assert window._peaks_panel is panel and not panel.busy()
     assert panel.model.rowCount() == POSITIVE - 1
+
+
+def _plot(window, qtbot, *paths):
+    for path in paths:
+        n = len(window._canvas.traces)
+        window._canvas.add_dataset(path, f"{path.parent.name}/{path.name}", 2)
+        qtbot.waitUntil(lambda n=n: len(window._canvas.traces) > n, timeout=10000)
+
+
+def test_pp_shows_the_plotted_spectrum_not_the_explorer_row(
+        window, expno, second, qtbot, monkeypatch):
+    """Reported on 0.9.45: another row was highlighted in the explorer, and PP
+    opened that one instead of the spectrum on the plot."""
+    monkeypatch.setattr(window, "_single_selected_dataset", lambda: second)
+    window._on_explorer_pressed()
+    assert window._peaks_target() == second               # nothing plotted
+    _plot(window, qtbot, expno)
+    window._on_explorer_pressed()
+    assert window._peaks_target() == expno
+
+
+def test_pp_and_loaded_spectra_follow_each_other(window, expno, second, qtbot):
+    _plot(window, qtbot, expno, second)
+    window._spectrum_list.selectionChanged.emit(0)
+    window._show_peaks()
+    panel = window._peaks_panel
+    _idle(qtbot, panel)
+    assert panel.path == expno and panel.which.count() == 2
+    window._spectrum_list.selectionChanged.emit(1)
+    _idle(qtbot, panel)
+    assert panel.path == second and panel.model.rowCount() == 3
+    panel.which.setCurrentIndex(0)
+    panel.which.activated.emit(0)
+    assert panel.path == expno and window._canvas.selected_index() == 0
+
+
+@pytest.fixture
+def both(window, expno, qtbot):
+    """HelSpin with a spectrum plotted and the PP window open on it."""
+    window.resize(1000, 700)
+    window.show()
+    _plot(window, qtbot, expno)
+    window._show_peaks()
+    _settle(qtbot, window)
+    return window
+
+
+def _settle(qtbot, window):
+    qtbot.waitUntil(lambda: not window._peaks_panel.busy()
+                    and not window._peaks_link.busy(), timeout=30000)
+
+
+def _on_plot(window, ppm_y, ppm_x):
+    return _at(window._canvas, ppm_y, ppm_x)
+
+
+def _crosses(window):
+    return [a for a in window._canvas._peak_artists if hasattr(a, "get_marker")]
+
+
+def test_crosses_sit_on_the_peaks_of_the_plot(both, expno):
+    (found,) = _crosses(both)
+    # The plot's ppm scale is stretched by one point over its width.
+    at = sorted((float(y), float(x)) for x, y in found.get_xydata())
+    for here, there in zip(at, sorted(p[:2] for p in PEAKS if p[2] > 0), strict=True):
+        assert here == pytest.approx(there, abs=0.13)
+    # on the plot's own contours, to a fraction of a point
+    trace = both._canvas.traces[0]
+    for x, y in found.get_xydata():
+        row = int(np.argmin(abs(np.asarray(trace.ppm_f1) - y)))
+        column = int(np.argmin(abs(np.asarray(trace.ppm_f2) - x)))
+        near = trace.matrix[row - 2:row + 3, column - 2:column + 3]
+        assert trace.matrix[row, column] > 0.9 * near.max()
+
+
+def test_editing_on_the_plot_edits_the_list_and_back(both, qtbot):
+    canvas, panel = both._canvas._canvas, both._peaks_panel
+    at = _on_plot(both, 118.0, 8.2)
+    qtbot.mouseClick(canvas, Qt.LeftButton, pos=at)
+    (ident,) = panel.selected()
+    assert len(_crosses(both)) == 2                         # with the orange ring
+    qtbot.keyClick(canvas, Qt.Key_Delete)
+    assert panel.model.rowCount() == POSITIVE - 1
+    assert len(_crosses(both)[0].get_xdata()) == POSITIVE - 1
+    qtbot.mouseDClick(canvas, Qt.LeftButton, pos=at)
+    assert panel.selected() == {ident} and panel.model.rowCount() == POSITIVE
+    panel.undo()
+    assert panel.model.rowCount() == POSITIVE - 1
+    both._canvas.peakUndoWanted.emit()
+    assert sum(len(a.get_xdata()) for a in _crosses(both)) == POSITIVE
+
+
+def test_the_plot_menu_names_the_peak(both):
+    canvas = both._canvas
+    _context(canvas, 118.0, 8.2)
+    texts = {a.text(): a for a in canvas.build_context_menu().actions()}
+    (delete,) = [a for t, a in texts.items() if t.startswith("dp: delete peak ")]
+    assert "(8.20" in delete.text() and "118.0" in delete.text()
+    delete.trigger()
+    assert both._peaks_panel.model.rowCount() == POSITIVE - 1
+    both._peaks_panel.close()                         # nothing is edited unseen
+    texts = [a.text() for a in canvas.build_context_menu().actions()]
+    assert "hp: add peak here" not in texts and _crosses(both)
+
+
+def test_mp_moves_a_peak_and_keeps_its_number(both, qtbot):
+    """Asked for: "how can I move the peaks ... mp from the right click menu?"."""
+    panel = both._peaks_panel
+    for canvas in (both._canvas, panel.plot):
+        _context(canvas, 118.0, 8.2)
+        (move,) = [a for a in canvas.build_context_menu().actions()
+                   if a.text().startswith("mp: move peak ")]
+        move.trigger()
+        (ident,) = panel.selected()
+        new = _at(canvas, 117.0, 8.4)
+        qtbot.mouseClick(canvas._canvas, Qt.LeftButton, pos=new)
+        qtbot.mouseDClick(canvas._canvas, Qt.LeftButton, pos=new)   # a hasty one
+        (peak,) = [p for p in panel.model.rows if p.ident == ident]
+        assert peak.ppm == pytest.approx((117.0, 8.4), abs=0.1)
+        assert panel.model.rowCount() == POSITIVE and panel.selected() == {ident}
+        panel.undo()
+        (peak,) = [p for p in panel.model.rows if p.ident == ident]
+        assert peak.ppm == pytest.approx((118.0, 8.2), abs=0.03)
+        canvas.move_peak(ident)                                     # given up
+        qtbot.keyClick(canvas._canvas, Qt.Key_Escape)
+        qtbot.mouseClick(canvas._canvas, Qt.LeftButton, pos=new)
+        assert panel.model.rowCount() == POSITIVE and not panel.session.moved
+
+
+def test_np_moves_one_or_all_selected_peaks(both, qtbot):
+    panel, canvas = both._peaks_panel, both._canvas
+    home = {p.ident: p.ppm for p in panel.model.rows}
+    for ident, (f1, f2) in home.items():
+        panel.session.move(ident, (f1 + 0.15, f2 + 0.02))
+    panel._show_list()
+    _context(canvas, 118.15, 8.22)
+    (one,) = [a for a in canvas.build_context_menu().actions()
+              if a.text().startswith("np: peak ")]
+    one.trigger()
+    (ident,) = panel.selected()
+    at = {p.ident: p.ppm for p in panel.model.rows}
+    assert at[ident] == pytest.approx(home[ident], abs=1e-3)
+    assert sum(at[i] != pytest.approx(home[i], abs=1e-3) for i in at) == POSITIVE - 1
+    panel.select(set(home))
+    _context(canvas, 104.0, 6.3)
+    (every,) = [a for a in canvas.build_context_menu().actions()
+                if a.text() == f"np: {POSITIVE} selected peaks to their nearest top"]
+    every.trigger()
+    for p in panel.model.rows:
+        assert p.ppm == pytest.approx(home[p.ident], abs=1e-3)
+    panel.undo()
+    panel.btn_top.click()
+    assert panel.model.rows[1].ppm == pytest.approx(home[panel.model.rows[1].ident],
+                                                    abs=1e-3)
+
+
+@pytest.mark.parametrize("zoom", [False, True])
+def test_ctrl_drag_moves_the_peak_and_not_the_spectrum(both, qtbot, zoom):
+    """Reported: "currently spectra move not a peak selected"."""
+    panel = both._peaks_panel
+    both._adjustment_bar.set_zoom_toggle(zoom)
+    for canvas in (both._canvas, panel.plot):
+        view = canvas.map_view()
+        a, b = _at(canvas, 118.0, 8.2), _at(canvas, 117.0, 8.4)
+        _drag(qtbot, canvas._canvas, a, b, Qt.ControlModifier)
+        (ident,) = panel.selected()
+        (peak,) = [p for p in panel.model.rows if p.ident == ident]
+        assert peak.ppm == pytest.approx((117.0, 8.4), abs=0.1)
+        assert canvas.map_view() == view and canvas.traces[0].y_offset == 0
+        panel.undo()
+        assert panel.model.rowCount() == POSITIVE and not panel.session.moved
+        # beside every peak nothing moves, and a click still selects
+        _drag(qtbot, canvas._canvas, _at(canvas, 106.0, 6.5), b, Qt.ControlModifier)
+        assert canvas.map_view() == view and not panel.session.moved
+        panel.select(set())
+        qtbot.mouseClick(canvas._canvas, Qt.LeftButton, Qt.ControlModifier, a)
+        assert panel.selected() == {ident}
+
+
+def test_zoom_is_the_same_in_both(both, qtbot):
+    panel, canvas = both._peaks_panel, both._canvas
+    canvas.set_map_view((9.0, 7.5), (125.0, 110.0))
+    _settle(qtbot, both)
+    assert panel.plot.map_view() == ((9.0, 7.5), (125.0, 110.0))
+    panel.range_bar.fullRequested.emit()
+    _settle(qtbot, both)
+    assert np.allclose(canvas.map_view(), panel.plot.map_view())
+    assert canvas.map_view()[0][0] > 10
+    both._adjustment_bar.set_zoom_toggle(True)
+    assert panel.plot.zoom_mode() and canvas.zoom_mode()
+    panel.range_bar.set_zoom_toggle(False)
+    assert not panel.plot.zoom_mode() and not canvas.zoom_mode()
+
+
+def test_contours_are_the_same_in_both(both, qtbot):
+    panel, canvas = both._peaks_panel, both._canvas
+    main, here = canvas.traces[0], panel.plot.traces[0]
+    _wheel(panel.plot)
+    _settle(qtbot, both)
+    assert main.y_scale == pytest.approx(1.1)
+    canvas.set_contour_levels(0, 7)
+    canvas.set_negative_color(0, "#00AA00")
+    canvas.set_contour_sign("positive")
+    _settle(qtbot, both)
+    assert here is panel.plot.traces[0]
+    assert panel.plot.contour_levels_for(here) == canvas.contour_levels_for(main)
+    assert panel.plot.contour_colours(here) == canvas.contour_colours(main)
+    assert panel.plot.contour_sign() == "positive" and panel.levels.value() == 7
+    drawn = [len(c._axes.collections) for c in (canvas, panel.plot)]
+    assert drawn[0] == drawn[1]
+    canvas._canvas.draw()
+    both._undo()                                       # one step back, in both
+    _settle(qtbot, both)
+    assert canvas.contour_sign() == panel.plot.contour_sign() == "both"
+
+
+def test_changes_made_while_pp_is_closed_are_taken_over(both, qtbot):
+    both._peaks_panel.close()
+    both._canvas.set_contour_levels(0, 5)
+    both._show_peaks()
+    assert both._peaks_panel.plot.traces[0].contour_levels == 5
+
+
+def test_crosses_follow_the_spectrum_and_go_with_it(both, second, qtbot):
+    _plot(both, qtbot, second)
+    both._spectrum_list.selectionChanged.emit(1)
+    _settle(qtbot, both)
+    sizes = sorted(len(a.get_xdata()) for a in _crosses(both))
+    assert sizes == [3, POSITIVE]                     # both spectra's, in overlay
+    both._canvas.set_arrangement(both._canvas.ARRANGEMENT_STACKED)
+    assert {len(a.get_xdata()) for a in _crosses(both)} == {3, POSITIVE}
+    assert len({a.axes for a in _crosses(both)}) == 2
+    both._canvas.remove_trace(second)
+    assert [len(a.get_xdata()) for a in _crosses(both)] == [POSITIVE]
 
 
 def test_quitting_with_unsaved_corrections_can_be_cancelled(window, monkeypatch):

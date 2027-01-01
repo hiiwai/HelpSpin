@@ -23,6 +23,7 @@ from helspin.domain.peak_list import (
     to_topspin,
     to_xeasy,
 )
+from helspin.domain.peak_ranker import automatic_cut
 from helspin.domain.peaks import PeakError, local_maxima, noise_level, refine
 from helspin.infrastructure.peak_spectrum import PpmAxis, read_peak_spectrum
 from helspin.services.checked_spectra import count_checked, save_checked
@@ -41,7 +42,7 @@ def session(picked):
     """A fresh session on candidates found once."""
     from dataclasses import replace
     return replace(picked, settings=Settings(signs="both"), removed=set(), kept=set(),
-                   added=[], labels={}, _history=[], unsaved=False)
+                   added=[], moved={}, labels={}, _history=[], unsaved=False)
 
 
 def _as_list(places):
@@ -92,6 +93,64 @@ def test_a_weak_peak_appears_when_the_cut_is_lowered():
     weak = [*PEAKS[:7], (123.5, 9.2, 12.0)]
     s = start(spectrum_2d(weak), Settings(cut=0.15))
     assert any(abs(p.ppm[1] - 9.2) < 0.01 for p in s.peaks().peaks)
+
+
+def test_a_moved_peak_keeps_its_number_and_label(session):
+    first = session.peaks().peaks[0]
+    session.set_label(first.ident, "G12")
+    session.move(first.ident, (first.ppm[0] + 1, first.ppm[1]))
+    (moved,) = [p for p in session.peaks().peaks if p.ident == first.ident]
+    assert moved.ppm[0] == pytest.approx(first.ppm[0] + 1) and moved.label == "G12"
+    assert moved.height < first.height / 2 and session.corrections == 1
+    x, y = session.truth()                             # not taught as a peak there
+    session.settings = Settings(signs="both", cut=0.99)
+    assert first.ident in {p.ident for p in session.peaks().peaks}
+    session.settings = Settings(signs="both")
+    session.undo()
+    assert len(session.truth()[0]) == len(x) + 1
+    assert session.peaks().peaks[0].ppm == first.ppm and session.undo()
+
+
+def test_np_puts_peaks_on_the_nearest_top(session):
+    before = {p.ident: p.ppm for p in session.peaks().peaks}
+    assert session.to_top(before) == [] and not session.can_undo   # all are on one
+    for ident, ppm in before.items():
+        session.move(ident, ppm + np.array([0.9, -1.1]) * session.scale)
+    assert sorted(session.to_top(before)) == sorted(before)
+    for p in session.peaks().peaks:                     # the negative one as well
+        assert p.ppm == pytest.approx(before[p.ident], abs=1e-3)
+    session.undo()                                      # one step for all
+    assert all(p.ppm != pytest.approx(before[p.ident], abs=1e-3)
+               for p in session.peaks().peaks)
+    # no top nearby, or one that has its own peak: it stays
+    far = session.add((133.0, 6.5))
+    assert session.to_top([far]) == []
+    first, second = sorted(before)[:2]
+    session.to_top([first])
+    session.move(second, before[first] + 0.5 * session.scale)
+    assert session.to_top([second]) == []
+
+
+def test_the_cut_parts_the_scores_of_each_spectrum():
+    rng = np.random.default_rng(0)
+
+    def heaps(noise, peaks):
+        z = np.concatenate([rng.normal(noise, 0.5, 300), rng.normal(peaks, 0.5, 80)])
+        return 1 / (1 + np.exp(-z))
+    strong, weak = heaps(-5, 4), heaps(-6, -2)         # weak: every score below 0.35
+    for scores in (strong, weak):
+        assert (scores >= automatic_cut(scores)).sum() == pytest.approx(80, abs=3)
+    assert automatic_cut(np.array([0.9, 0.8])) == 0.35
+
+
+def test_a_noisy_spectrum_keeps_its_peaks():
+    """Reported: the best score of a weak spectrum was 0.40."""
+    weak = [(*p[:2], p[2] / 9) for p in PEAKS]
+    s = start(spectrum_2d(weak), Settings(signs="both", min_snr=5))
+    found, _, _ = match(s.peaks(), _as_list(weak), s.scale, 0.5)
+    s.settings = Settings(signs="both", min_snr=5, cut=0.35)
+    fixed, _, _ = match(s.peaks(), _as_list(weak), s.scale, 0.5)
+    assert len(found) >= 6 > len(fixed)
 
 
 def test_numbers_do_not_depend_on_the_cut(session):
@@ -191,6 +250,23 @@ def test_xeasy_layout_and_reading_back(peaks):
         from_xeasy("\n", ("15N", "1H"), limits)
 
 
+def test_lists_say_which_kind_of_spectrum_they_are_from(peaks):
+    from dataclasses import replace
+    known = replace(peaks, pulse_program="hsqcetfpf3gpsi", mhz=(60.834, 600.13))
+    assert from_json(to_json(known)).mhz == known.mhz
+    assert from_json(to_json(known)).pulse_program == known.pulse_program
+    limits = [(135.0, 103.0), (11.0, 6.0)]
+    again = from_xeasy(to_xeasy(known), ("15N", "1H"), limits)
+    assert again.pulse_program == known.pulse_program and len(again.peaks) == 2
+    details = ET.fromstring(to_topspin(known)).find(".//PeakPickDetails").text
+    assert details == "PULPROG hsqcetfpf3gpsi (15N 60.834 MHz, 1H 600.130 MHz)"
+    assert to_csv(known).splitlines()[1].endswith(",hsqcetfpf3gpsi,60.834 600.130")
+    # lists written by 0.9.45 know nothing of it
+    old = json.loads(to_json(peaks))
+    del old["pulse_program"], old["mhz"]
+    assert from_json(json.dumps(old)).pulse_program == ""
+
+
 def test_other_formats(peaks):
     assert to_sparky(peaks).splitlines()[2].split() == ["A_7", "120.123", "8.250",
                                                         "1500000"]
@@ -217,6 +293,18 @@ def test_bruker_folder_round_trip(tmp_path):
     for a, b in zip(got.axes, made.axes, strict=True):
         assert (a.nucleus, a.size) == (b.nucleus, b.size)
         assert a.ppm(a.size / 2) == pytest.approx(b.ppm(b.size / 2))
+
+
+@pytest.mark.parametrize("cut", [1, 2])
+def test_ppm_is_that_of_the_plot(tmp_path, cut):
+    """Up to 0.9.45 a spectrum stored in part (STSI) got half its 1H width."""
+    from helspin.infrastructure.nmrglue_reader import NmrglueReader
+    expno = write_bruker_2d(tmp_path / "7", spectrum_2d(), cut=cut)
+    plot = NmrglueReader().read_2d(expno)
+    for mine, its in zip(read_peak_spectrum(expno).axes, (plot.axis_f1, plot.axis_f2),
+                         strict=True):
+        point = mine.width / mine.size
+        assert mine.limits == pytest.approx(its.ppm_limits(), abs=1.01 * point)
 
 
 def test_only_a_later_procno_processed(tmp_path):

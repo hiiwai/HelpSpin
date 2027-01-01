@@ -39,7 +39,9 @@ def spectrum_3d() -> tuple[PeakSpectrum, list[tuple[float, ...]]]:
     return PeakSpectrum(data, axes, Path("/data/sample/8"), "sample/8"), ppm
 
 
-def write_bruker_2d(expno: Path, spectrum: PeakSpectrum, procno: int = 1) -> Path:
+def write_bruker_2d(expno: Path, spectrum: PeakSpectrum, procno: int = 1,
+                    cut: int = 1) -> Path:
+    """``cut`` 2: only the left half of the direct width was stored (STSI)."""
     pdata = expno / "pdata" / str(procno)
     pdata.mkdir(parents=True)
     names = ("proc2s", "procs")
@@ -48,13 +50,19 @@ def write_bruker_2d(expno: Path, spectrum: PeakSpectrum, procno: int = 1) -> Pat
             f"##$SI= {axis.size}\n##$SW_p= {axis.width * axis.mhz}\n"
             f"##$SF= {axis.mhz}\n"
             f"##$OFFSET= {axis.left}\n##$AXNUC= <{axis.nucleus}>\n"
-            f"##$FTSIZE= {axis.size}\n##$STSR= 0\n##$STSI= 0\n"
+            f"##$FTSIZE= {axis.size * (cut if name == 'procs' else 1)}\n"
+            f"##$STSR= 0\n##$STSI= {axis.size}\n"
             "##$NC_proc= 0\n##$BYTORDP= 0\n"
             f"##$XDIM= {axis.size}\n##END=\n")
     for name, axis in zip(("acqu2s", "acqus"), spectrum.axes, strict=True):
+        width = axis.width * (cut if name == "acqus" else 1)
+        carrier = (axis.left - width / 2) * axis.mhz
+        sfo1 = axis.mhz + carrier / 1e6
         (expno / name).write_text(
             f"##$NUC1= <{axis.nucleus}>\n##$PULPROG= <hsqcetfpf3gpsi>\n##$NS= 4\n"
-            f"##$RG= 64\n##$SW_h= {axis.width * axis.mhz}\n##$SFO1= {axis.mhz}\n"
-            f"##$O1= 0.0\n##$BF1= {axis.mhz}\n##END=\n")
+            f"##$RG= 64\n##$SW_h= {width * axis.mhz}\n##$SFO1= {sfo1}\n"
+            f"##$SW= {width * axis.mhz / sfo1}\n##$FnMODE= 6\n##$AQ_mod= 3\n"
+            f"##$O1= {carrier}\n"
+            f"##$BF1= {axis.mhz}\n##END=\n")
     (spectrum.data * 1000).astype("<i4").tofile(pdata / "2rr")
     return expno
