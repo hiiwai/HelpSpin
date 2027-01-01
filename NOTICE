@@ -15,6 +15,7 @@ PySide6 / Qt          LGPL v3 (also available under GPL and commercially)
                       on request from the HelSpin authors.
 
 nmrglue               New BSD (3-clause)
+h5py                  New BSD (3-clause). Binary builds bundle HDF5 (BSD-style).
 numpy                 BSD 3-clause
 scipy                 BSD 3-clause. Binary builds bundle OpenBLAS (BSD
                       3-clause), libgfortran (GPL v3 WITH GCC Runtime Library
@@ -48,6 +49,15 @@ MRAi_P3               MIT. The trained peak probability networks in
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+ARTINA                helspin/domain/artina_net.py runs the peak picking network
+                      described by P. Klukowski, R. Riek and P. Guntert, Nat.
+                      Commun. 13, 6151 (2022), whose code is under Apache 2.0
+                      (https://github.com/PiotrKlukowski/ARTINA). The trained
+                      weights are NOT part of HelSpin: nmrtist.org allows
+                      non-commercial use and forbids passing them on. HelSpin
+                      fetches them from there when the user asks for it. Never
+                      add them to this repository or to an installer.
 
 Full licence texts are installed alongside each package and can be printed
 with:

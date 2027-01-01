@@ -70,9 +70,18 @@ from ..domain.peak_list import (
 )
 from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
+from ..infrastructure import artina_model
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
-from ..services.peak_picking import MR_AI, SIMPLE, Session, Settings, start
+from ..services.peak_picking import (
+    ARTINA,
+    JUDGED,
+    MR_AI,
+    SIMPLE,
+    Session,
+    Settings,
+    start,
+)
 from .adjustment_bar import AdjustmentBar
 from .dataset_model import MIME_DATASET
 from .spectrum_canvas import PeakMarks, SpectrumCanvas, Trace
@@ -306,10 +315,13 @@ class PeaksPanel(QWidget):
 
         self.method = QComboBox()
         self.method.addItem("MR-Ai (recommended)", MR_AI)
+        self.method.addItem("ARTINA", ARTINA)
         self.method.addItem("Everything above the noise", SIMPLE)
         self.method.setToolTip(
             "MR-Ai judges the shape of every candidate with the trained P3 networks\n"
-            "and gives it a score. The second choice takes every maximum.")
+            "and gives it a score. ARTINA (Klukowski 2022) judges every maximum with\n"
+            "its own network, from the picture around it. The last choice takes\n"
+            "every maximum.")
         self.btn_pick = QPushButton("Pick peaks")
         self.btn_pick.setToolTip("Pick this spectrum again from the beginning")
         self.btn_pick.clicked.connect(self._pick_or_stop)
@@ -663,13 +675,78 @@ class PeaksPanel(QWidget):
         """Pick the loaded spectrum from the beginning."""
         if self.spectrum is None or self._closing:
             return
+        if self._lacks_model():
+            self._get_model()
+            return
         if not self._may_restart():
             return
         spectrum, settings = self.spectrum, self.settings()
         self.error = ""
-        self._start(lambda report: start(spectrum, settings, progress=report),
-                    self._on_picked)
+
+        def work(report):
+            weights = (artina_model.load(self.model_folder())
+                       if settings.method == ARTINA else None)
+            return start(spectrum, settings, progress=report, artina=weights)
+        self._start(work, self._on_picked)
         self.summary.setText(f"{spectrum.name}: picking\u2026")
+
+    # -------------------------------------------------- ARTINA's trained model
+
+    @staticmethod
+    def model_folder() -> Path:
+        return data_dir() / "models"
+
+    def _ask_for_model(self) -> str:                              # pragma: no cover
+        """"download", "file" or ""."""
+        box = QMessageBox(self)
+        box.setWindowTitle("ARTINA")
+        box.setText("ARTINA needs its trained model once.")
+        box.setInformativeText(
+            "HelSpin may not include it. It comes from its authors at nmrtist.org, "
+            "who allow non-commercial use; please cite Klukowski et al., "
+            "Nat. Commun. 13, 6151 (2022).\n\n"
+            "Download fetches about 20 MB. Choose file takes ARTINA_peak_picking.zip "
+            "or fold_1.h5 from it, if you already have one.")
+        get = box.addButton("Download", QMessageBox.AcceptRole)
+        choose = box.addButton("Choose file\u2026", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        return {get: "download", choose: "file"}.get(box.clickedButton(), "")
+
+    def _choose_model_file(self) -> str:                          # pragma: no cover
+        return QFileDialog.getOpenFileName(
+            self, "ARTINA's trained model", str(self._last_dir or Path.home()),
+            "ARTINA model (*.zip *.h5)")[0]
+
+    def _lacks_model(self) -> bool:
+        return (self.method.currentData() == ARTINA
+                and not artina_model.installed(self.model_folder()))
+
+    def _get_model(self) -> None:
+        """Ask for the model and fetch it, then pick. Given up: the method goes
+        back to what it was."""
+        how, folder = self._ask_for_model(), self.model_folder()
+        if how == "download":
+            self._start(lambda report: artina_model.download(folder, report),
+                        lambda _file: self.pick())
+            self.summary.setText("Downloading ARTINA's model\u2026")
+            return
+        source = self._choose_model_file() if how == "file" else ""
+        if source:
+            self._start(lambda _report: artina_model.install_file(folder, source),
+                        lambda _file: self.pick())
+            self.summary.setText("Reading ARTINA's model\u2026")
+            return
+        self._do_without_model()
+        if self.session is None and self.spectrum is not None:
+            self.pick()
+        self._sync()
+
+    def _do_without_model(self) -> None:
+        self.method.blockSignals(True)
+        self.method.setCurrentIndex(self.method.findData(
+            self.session.method if self.session is not None else MR_AI))
+        self.method.blockSignals(False)
 
     def _may_restart(self) -> bool:
         return (self.session is None or not self.session.unsaved
@@ -711,6 +788,8 @@ class PeaksPanel(QWidget):
         if self._closing or job is not self._job:
             return
         self._job = None
+        if self._lacks_model():                       # it was being fetched
+            self._do_without_model()
         if message:
             self.error = message
             if self.spectrum is None:
@@ -783,6 +862,10 @@ class PeaksPanel(QWidget):
         self._settings_changed()
 
     def _method_changed(self, *_args) -> None:
+        reading = self._job is not None and self.spectrum is None
+        if not reading and self._lacks_model():       # picks once it has it
+            self._get_model()
+            return
         self._sync()
         if (self.session is not None and self._job is None
                 and self.method.currentData() != self.session.method):
@@ -913,14 +996,14 @@ class PeaksPanel(QWidget):
         s, working = self.session, self._job is not None
         picking = working and self.spectrum is not None
         value = from_slider(self.cut.value())
-        if s is not None and s.method == MR_AI and s.settings.cut is None:
+        if s is not None and s.method in JUDGED and s.settings.cut is None:
             value = s.cut
             self.cut.blockSignals(True)
             self.cut.setValue(to_slider(value))
             self.cut.blockSignals(False)
         self.cut_text.setText(f"{value:.2f}" if value >= 0.1 else f"{value:.3f}")
         for w in (self.cut, self.auto_cut):
-            w.setEnabled(self.method.currentData() == MR_AI)
+            w.setEnabled(self.method.currentData() in JUDGED)
         self.btn_pick.setText("Stop" if picking else "Pick peaks")
         self.btn_pick.setEnabled(self.spectrum is not None
                                  or (self._path is not None and not working))
@@ -957,9 +1040,14 @@ class PeaksPanel(QWidget):
             if s.settings.min_snr < s.floor:
                 notes.append(f"Peaks lower than {s.floor:g} times the noise were not "
                              "looked for. Press Pick peaks to search lower."
-                             if s.method == SIMPLE else
+                             if s.method != MR_AI else
                              f"MR-Ai looks only at heights above {s.floor:g} times "
                              "the noise.")
+            if s.left_out:
+                notes.append(f"ARTINA judged the {len(s.candidates.at)} strongest "
+                             f"maxima; {s.left_out} weaker ones were left out.")
+            if s.method == ARTINA and s.spectrum.ndim == 2:
+                notes.append("On 2D test spectra MR-Ai was more accurate than ARTINA.")
             if (s.method == MR_AI and s.spectrum.ndim == 2
                     and {a.nucleus for a in s.spectrum.axes} - {""} != {"15N", "1H"}):
                 notes.append("MR-Ai scores were checked only on 1H-15N 2D spectra; "

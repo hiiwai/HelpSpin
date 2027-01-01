@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.47 - 2027-01-01 (test build -- not published until confirmed)
+
+### Added: ARTINA as a second peak picking method in the PP window
+
+Asked for: "Can you implement at the same time other ml pp algorithm from other
+literatures", "First artina".
+
+- **Method → ARTINA** judges every maximum with the peak picking network of
+  ARTINA (Klukowski, Riek, Güntert, Nat. Commun. 13, 6151 (2022)), 2D and 3D.
+  Least score, corrections, saving and comparing work as with MR-Ai.
+- **Its trained model is not part of HelSpin**, because nmrtist.org does not
+  allow passing it on. The first time, HelSpin offers to download it from there
+  (20 MB of the 1.9 GB archive) or to take a file already downloaded.
+- No TensorFlow: the network runs in numpy and gives the same answers.
+- On spectra of three proteins with expert-edited lists, each scored by a model
+  that had not seen the protein: about as good as MR-Ai in 3D (mean average
+  precision 0.78 against 0.80), less good in 15N HSQCs (0.93 against 0.98).
+- New dependency: h5py, to read the model file.
+
 ## 0.9.46 - 2027-01-01 (test build -- not published until confirmed)
 
 ### Added: the PP window and the plot work as one

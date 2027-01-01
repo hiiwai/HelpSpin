@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "helspin"
-version = "0.9.46"
+version = "0.9.47"
 description = "Compare Bruker NMR spectra and build publication figures"
 requires-python = ">=3.11"
 authors = [{ name = "H. Iw-ai" }]
@@ -18,6 +18,8 @@ dependencies = [
                          # README "Bugs the tests caught" and re-check this
                          # ceiling when nmrglue publishes a fix.
     "scipy>=1.11",       # pulled in by nmrglue; used for 2D interpolation
+    "h5py>=3.10",        # New BSD. Reads the Keras file of ARTINA's trained model
+                         # once, when the user installs it; imported only then.
     "nmrglue>=0.12",     # New BSD. 0.11 and earlier return a pseudo-2D ser
                          # FLAT rather than (rows, points), which silently
                          # collapses a CEST series to one row.

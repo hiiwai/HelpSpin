@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.46
+Version 0.9.47
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -847,8 +847,24 @@ minute for a 3D, and can be stopped.
 - **Height / noise**, **Sign** and **Leave out** (a range of the direct
   dimension, for example around water) also act at once. Only positive peaks
   are shown unless Sign says otherwise.
-- **Method** can be changed to *Everything above the noise*: every maximum,
-  without MR-Ai.
+- **Method** chooses how peaks are found:
+  - *MR-Ai (recommended)*.
+  - *ARTINA*: every maximum is judged by the peak picking network of ARTINA
+    (Klukowski, Riek and Güntert, Nat. Commun. 13, 6151 (2022)). For spectra of
+    proteins detected on 1H. See below.
+  - *Everything above the noise*: every maximum, without any judgement.
+
+**ARTINA needs its trained model once.** HelSpin may not include it. The first
+time you choose ARTINA, HelSpin asks: **Download** fetches it from its authors at
+nmrtist.org (about 20 MB); **Choose file…** takes `ARTINA_peak_picking.zip` or a
+`fold_1.h5` you already have. Their terms allow non-commercial use and do not
+allow passing the model on. Please cite the paper when you use it.
+
+ARTINA takes longer than MR-Ai: about 10 to 20 seconds for a 2D, and up to
+about two minutes for a 3D. It judges the 4000 strongest maxima; the window says when
+there were more. **Auto** is a fixed 0.90 here. Because the lists of the two
+methods come from different networks, **Save list…** in one and **Compare…** in
+the other shows where they disagree.
 
 ![The PP window](docs/img/pp_window.png)
 
@@ -892,6 +908,10 @@ protein scored by a picker that had not seen it, the best agreement (F1) was
 worse: check them. In a 2D, a weak peak among strong ones can score below
 the value found: lower Least score to see it. On very noisy spectra Auto finds
 far more of the peaks than a fixed value, but also lets some noise through. Spectra of other kinds have not been tested.
+
+ARTINA on the same spectra, also scored by a model that had not seen the
+protein: about as good as MR-Ai in 3D (mean average precision 0.78, MR-Ai 0.80)
+and less good in 15N HSQCs (0.93, MR-Ai 0.98).
 
 ---
 

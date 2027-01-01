@@ -16,9 +16,13 @@ from PySide6.QtWidgets import QApplication, QToolBar
 import helspin.core.settings as settings_module
 from helspin.__main__ import MainWindow
 from helspin.domain.peak_list import PeakListError, from_json
+from helspin.domain.peaks import PeakError
+from helspin.infrastructure import artina_model
+from helspin.services.peak_picking import ARTINA, MR_AI, SIMPLE
 from helspin.ui.dataset_model import MIME_DATASET
 from helspin.ui.peaks_panel import PeaksPanel, from_slider, to_slider
 
+from .artina_fixtures import made_up_weights, write_keras_file
 from .peak_fixtures import PEAKS, spectrum_2d, write_bruker_2d
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -214,11 +218,65 @@ def test_nothing_is_written_beside_the_data(loaded, expno):
 
 def test_changing_the_method_picks_again(loaded, qtbot):
     loaded.min_snr.setValue(4)
-    loaded.method.setCurrentIndex(1)
+    loaded.method.setCurrentIndex(loaded.method.findData(SIMPLE))
     _idle(qtbot, loaded)
     assert loaded.model.rowCount() > POSITIVE and not loaded.cut.isEnabled()
     loaded.min_snr.setValue(3)
     assert "Press Pick peaks" in loaded.note.text()
+
+
+@pytest.fixture
+def models(monkeypatch, tmp_path):
+    """An empty folder for trained models, and a file to fill it from."""
+    source = tmp_path / "fold_1.h5"
+    write_keras_file(source, made_up_weights())
+    monkeypatch.setattr(PeaksPanel, "model_folder", staticmethod(lambda: tmp_path / "m"))
+    return source
+
+
+def _choose(panel, method):
+    panel.method.setCurrentIndex(panel.method.findData(method))
+
+
+@pytest.mark.parametrize("how", ["download", "file"])
+def test_artina_asks_for_its_model_once(loaded, models, how, qtbot, monkeypatch):
+    asked = []
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda: asked.append(1) or how)
+    monkeypatch.setattr(loaded, "_choose_model_file", lambda: str(models))
+    monkeypatch.setattr(artina_model, "download", lambda folder, _report:
+                        artina_model.install_file(folder, models))
+    _choose(loaded, ARTINA)
+    qtbot.waitUntil(lambda: not loaded.busy() and loaded.session.method == ARTINA,
+                    timeout=30000)
+    assert loaded.error == "" and loaded.cut.isEnabled()
+    assert not loaded.btn_checked.isEnabled()           # nothing for MR-Ai to learn
+    loaded.cut.setValue(to_slider(0.01))
+    assert loaded.session.cut == pytest.approx(0.01, rel=0.05)
+    _choose(loaded, MR_AI)
+    _idle(qtbot, loaded)
+    _choose(loaded, ARTINA)
+    _idle(qtbot, loaded)
+    assert loaded.session.method == ARTINA and len(asked) == 1
+
+
+def test_without_its_model_artina_is_not_chosen(loaded, models, monkeypatch):
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda: "")
+    _choose(loaded, ARTINA)
+    assert loaded.method.currentData() == MR_AI == loaded.session.method
+    assert not loaded.busy() and loaded.model.rowCount() == POSITIVE
+
+
+def test_a_failed_download_says_so_and_keeps_the_peaks(loaded, models, qtbot,
+                                                       monkeypatch):
+    def fail(*_args):
+        raise PeakError("nmrtist.org could not be reached (no network)")
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda: "download")
+    monkeypatch.setattr(artina_model, "download", fail)
+    _choose(loaded, ARTINA)
+    _idle(qtbot, loaded)
+    assert "could not be reached" in loaded.summary.text() + loaded.note.text()
+    assert loaded.model.rowCount() == POSITIVE
+    assert loaded.method.currentData() == MR_AI
 
 
 def test_unsaved_corrections_are_asked_about(loaded, monkeypatch):

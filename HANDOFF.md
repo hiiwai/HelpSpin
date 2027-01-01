@@ -1252,6 +1252,39 @@ below the window.
   never renumbers a peak.
 - Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).
 
+### ARTINA (0.9.47)
+
+- **Files**: `domain/artina_net.py` (pp-ResNet in numpy),
+  `infrastructure/artina_model.py` (download or file -> `data_dir()/models/
+  artina_peak_picking.npz`), `_with_artina` in `services/peak_picking.py`,
+  `_get_model` in `ui/peaks_panel.py`.
+- **Never add the trained weights to the repository, a test or an installer.**
+  nmrtist.org: non-commercial use, no redistribution. The code repository is
+  Apache 2.0, the weights are not in it. Tests use made-up weights, and Keras'
+  answers for those are written in `tests/test_artina.py`. With the real weights
+  the numpy version agreed with Keras within 2e-6 in probability.
+- **The download reads only `fold_1.h5`** out of the 1.9 GB archive, through HTTP
+  ranges. If the server stops sending ranges, the error says to use a browser.
+- **Which model**: five exist, each trained without a fifth of the 100
+  proteins. HelSpin takes fold_1, as the authors' example does.
+- **Scale of the picture**: 0.05 ppm per point in 13C and 15N, 0.007 in 1H. Not
+  stated by the authors. 15N HSQCs, mean average precision by 15N step: 0.02:
+  0.909, 0.035: 0.923, 0.05: 0.925, 0.07: 0.922, 0.1: 0.907, 0.2: 0.851. 1H and
+  13C were not scanned again here. At the edges the picture goes on at the
+  other side; with zeros there the network rejects everything.
+- **3D**: both planes through a maximum are judged, and the log-odds averaged.
+  Mean average precision 0.783, against 0.766 and 0.760 for the 13C and the 15N
+  plane alone.
+- **Accuracy**, each protein with a fold that never saw it (1SE9 fold_1, 2G0Q
+  fold_3, 1T0Y fold_4): HSQC 0.925 (height 0.924, MR-Ai 0.976), 3D 0.783 (height
+  0.608, MR-Ai 0.80). In 3D the 4000 strongest maxima were scored, as in HelSpin.
+  Shipped is fold_1 alone, whose numbers on 2G0Q and 1T0Y would flatter it.
+- **Least score**: 0.9 fixed. Mean F1 at 0.5 / 0.9: HSQC 0.848 / 0.882, 3D
+  0.746 / 0.765; `automatic_cut` gives 0.848 and 0.728. Chosen on these spectra;
+  anything from 0.7 to 0.95 is as good in 3D.
+- "Keep as checked" stays off with ARTINA: it has none of the 13 measurements
+  that training MR-Ai's score needs.
+
 ### Planned: training on the user's own spectra
 
 Discussed with Hideo on 2027-01-01 and asked to be written down, not built yet.

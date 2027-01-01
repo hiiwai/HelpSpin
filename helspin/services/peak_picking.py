@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from ..domain import artina_net
 from ..domain.peak_list import AUTO, HAND, Peak, PeakList
 from ..domain.peak_ranker import Ranker, automatic_cut
 from ..domain.peaks import (
@@ -32,9 +33,16 @@ from ..domain.peaks import (
 RESOURCES = Path(__file__).resolve().parent.parent / "resources" / "mrai"
 MIN_SNR = 4.0                 # MR-Ai looks at nothing lower
 USUAL_SNR = 5.0
-MR_AI, SIMPLE = "mrai", "simple"
+MR_AI, ARTINA, SIMPLE = "mrai", "artina", "simple"
+JUDGED = (MR_AI, ARTINA)      # methods that give every candidate a score
 TOP_WIDTHS = 3.0              # np looks for a top no further away than this
 SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
+# ppm per point of the picture ARTINA's network looks at. The authors give no
+# numbers; these gave the best agreement with expert lists (HANDOFF.md).
+ARTINA_STEPS = {"13C": 0.05, "15N": 0.05, "1H": 0.05}
+ARTINA_DIRECT = 0.007
+ARTINA_CUT = 0.9              # it is sure of too much: 0.5 keeps more noise
+ARTINA_MOST = 4000            # the strongest maxima; each takes about 10 ms
 
 
 @lru_cache(maxsize=1)
@@ -76,6 +84,9 @@ class Session:
     moved: dict[int, tuple[float, ...]] = field(default_factory=dict)   # number: ppm
     labels: dict[int, str] = field(default_factory=dict)
     unsaved: bool = False                     # corrected since last written out
+    # scores that came with the candidates, where no ranker makes them
+    given: np.ndarray | None = None
+    left_out: int = 0                         # weaker maxima that were not judged
     _history: list[Any] = field(default_factory=list)
     _added_ident: int = 0
 
@@ -91,7 +102,9 @@ class Session:
 
     def rescore(self, ranker: Ranker | None) -> None:
         self.ranker = ranker
-        if ranker is None:
+        if self.given is not None:
+            self.scores = self.given
+        elif ranker is None:
             self.scores = np.full(len(self.candidates.at), np.nan)
         else:
             self.scores = ranker.probability(self.candidates.features)
@@ -122,6 +135,8 @@ class Session:
         """The least score in use: the one set by hand, or this spectrum's own."""
         if self.settings.cut is not None:
             return self.settings.cut
+        if self.method == ARTINA:
+            return ARTINA_CUT
         # from all that could be a peak, so that the other settings don't move it
         c = self.candidates
         return automatic_cut(self.scores[np.abs(c.heights) >= USUAL_SNR * c.noise])
@@ -129,7 +144,7 @@ class Session:
     def shown(self) -> np.ndarray:
         """Which candidates are peaks now."""
         ok = self._considered()
-        if self.method == MR_AI:
+        if self.method in JUDGED:
             ok &= self.scores >= self.cut
         ok[list(self.kept)] = True
         ok[list(self.removed)] = False
@@ -337,8 +352,9 @@ class Session:
 
 
 def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,
-          progress: Callable[[float], None] | None = None) -> Session:
-    """Pick a spectrum from the beginning."""
+          progress: Callable[[float], None] | None = None,
+          artina: artina_net.Weights | None = None) -> Session:
+    """Pick a spectrum from the beginning. ``artina``: the weights for ARTINA."""
     data = spectrum.data
     if settings.method == MR_AI:
         candidates = find_candidates(data, network_weights(), min_snr=MIN_SNR,
@@ -352,8 +368,47 @@ def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,
             for name in ("points", "at", "heights", "probability", "features")})
         return Session(spectrum, candidates, settings, ranker, MR_AI,
                        MIN_SNR)
+    if settings.method == ARTINA:
+        return _with_artina(spectrum, settings, artina, progress)
     return Session(spectrum, _simple_candidates(data, settings), settings, None, SIMPLE,
                    max(2.0, settings.min_snr))
+
+
+def _with_artina(spectrum: Any, settings: Settings, weights: artina_net.Weights | None,
+                 progress: Callable[[float], None] | None) -> Session:
+    """Every maximum, judged by ARTINA's network as its authors use it."""
+    if weights is None:
+        raise PeakError("ARTINA's trained model is not installed")
+    planes, steps = artina_planes(spectrum.axes)
+    candidates = _simple_candidates(spectrum.data, settings)       # strongest first
+    found = len(candidates.at)
+    answers = []
+    for i, axis in enumerate(planes):
+        def report(part: float, i: int = i) -> None:
+            if progress is not None:
+                progress((i + part) / len(planes))
+        answers.append(artina_net.log_odds(spectrum.data, candidates.at[:ARTINA_MOST],
+                                           steps, axis, weights, report))
+    scores = 1 / (1 + np.exp(-np.clip(np.mean(answers, axis=0), -60, 60)))
+    order = np.argsort(-scores, kind="stable")        # surest first, as for MR-Ai
+    candidates = replace(candidates, **{
+        name: getattr(candidates, name)[order]
+        for name in ("points", "at", "heights", "probability", "features")})
+    return Session(spectrum, candidates, settings, None, ARTINA,
+                   max(2.0, settings.min_snr), given=scores[order],
+                   left_out=found - len(order))
+
+
+def artina_planes(axes: Sequence[Any]) -> tuple[list[int], list[float]]:
+    """Which planes ARTINA looks at, and the points of the spectrum per point
+    of its picture, in each dimension."""
+    if axes[-1].nucleus not in ("1H", ""):
+        raise PeakError("ARTINA was trained only on spectra detected on 1H, not on "
+                        f"{axes[-1].nucleus}. Use MR-Ai here.")
+    ppm = [*(ARTINA_STEPS.get(a.nucleus, ARTINA_STEPS["13C"]) for a in axes[:-1]),
+           ARTINA_DIRECT]
+    steps = [p * a.size / a.width for p, a in zip(ppm, axes, strict=True)]
+    return list(range(len(axes) - 1)), steps
 
 
 def _simple_candidates(data: np.ndarray, settings: Settings) -> Candidates:
@@ -376,4 +431,4 @@ def _simple_candidates(data: np.ndarray, settings: Settings) -> Candidates:
                       noise=noise, widths=typical_widths(data, at))
 
 
-__all__ = ["MR_AI", "SIMPLE", "Session", "Settings", "start"]
+__all__ = ["ARTINA", "JUDGED", "MR_AI", "SIMPLE", "Session", "Settings", "start"]
