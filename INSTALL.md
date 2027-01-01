@@ -207,9 +207,29 @@ bundle cannot be edited.
 
 ---
 
+## Linux: the ready-made app (no conda needed)
+
+Unpack the file and run the installer in it. No administrator rights needed:
+
+```bash
+tar xzf HelSpin-<version>-linux-x86_64.tar.gz
+cd HelSpin-<version>-linux-x86_64
+./install.sh
+```
+
+HelSpin is then in the applications menu, and `helspin` starts it from a
+terminal. It needs a 64-bit Intel or AMD computer with Ubuntu 20.04, Debian 11,
+RHEL / Rocky / AlmaLinux 8, or anything newer. To remove it:
+`~/.local/opt/HelSpin/uninstall.sh`.
+
+To try it without installing, start `./HelSpin` in the unpacked folder.
+
+---
+
 ## Linux: one extra step
 
-Everything above works on Linux unchanged, with one addition that has to come
+This is for the Python installation only; the ready-made app has the library
+in it. The Python steps above work on Linux unchanged, with one addition that has to come
 **before** the first run.
 
 ### The Qt library pip cannot install

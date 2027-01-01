@@ -6,6 +6,12 @@ on:
       tag:
         description: "Release tag to build, e.g. v0.9.11 (the release must still be a draft)"
         required: true
+  # Called by release.yml, which builds for all systems at once.
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -28,6 +34,12 @@ jobs:
           pip install . pyinstaller
       - name: Build the installer
         run: python packaging/build_installer.py
+      - name: Keep the installer as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HelSpin-${{ inputs.tag }}-windows
+          path: dist/installer/HelSpin-*-setup.exe
+          if-no-files-found: error
       - name: Attach to the draft release
         shell: bash
         env:

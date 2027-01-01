@@ -51,13 +51,13 @@ looked.
 Two ways, from the
 [**Releases page**](https://github.com/hiiwai/HelpSpin/releases/latest):
 
-- **Ready-made app** (macOS and Windows), when the release has one attached:
+- **Ready-made app**, when the release has one attached:
   `HelSpin-<version>-<arch>.dmg` for macOS, `HelSpin-<version>-setup.exe` for
-  Windows. No Python or conda needed. See the next two sections.
+  Windows, `HelSpin-<version>-linux-x86_64.tar.gz` for Linux. No Python or
+  conda needed. See the next three sections.
 - **From the release zip** into a dedicated Python environment (macOS, Windows
   and Linux): the conda steps further down, the same on every platform. Use
-  this on Linux, on a managed machine that blocks unsigned apps, or to work on
-  the code.
+  this on a managed machine that blocks unsigned apps, or to work on the code.
 
 ### macOS app (.dmg)
 
@@ -92,6 +92,21 @@ SmartScreen may say *"Windows protected your PC"*: click **More info → Run
 anyway**. If your organisation blocks unsigned programs outright, use the
 conda steps below and the managed-machine note further down.
 
+### Linux app (.tar.gz)
+
+Unpack the file and run the installer in it. No administrator rights needed:
+
+```bash
+tar xzf HelSpin-<version>-linux-x86_64.tar.gz
+cd HelSpin-<version>-linux-x86_64
+./install.sh
+```
+
+HelSpin is then in the applications menu, and `helspin` starts it from a
+terminal. It needs a 64-bit Intel or AMD computer with Ubuntu 20.04, Debian 11,
+RHEL / Rocky / AlmaLinux 8, or anything newer. To remove it:
+`~/.local/opt/HelSpin/uninstall.sh`.
+
 ### From the release zip (conda)
 
 Download the latest `helspin-<version>.zip` from the Releases page, or
@@ -111,7 +126,7 @@ helspin-gui                 # the app
 helspin --version           # console form, for --version / --check
 ```
 
-**Linux only:** one system library must be present first —
+**Linux, conda route only:** one system library must be present first —
 `sudo apt install libxcb-cursor0` (or your distribution's equivalent). Without
 it Qt fails to start with a misleading "platform plugin could not be
 initialized" message. See [INSTALL.md](INSTALL.md#linux-one-extra-step).

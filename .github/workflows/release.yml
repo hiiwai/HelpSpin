@@ -1,0 +1,102 @@
+name: Release
+
+# One command for a whole release: the draft with its notes and source zip,
+# then the Linux, macOS and Windows installers, all attached to that draft.
+#
+#   gh workflow run release.yml -f tag=v0.10.0
+#
+# The tag must exist already. Nothing is published: look at the draft, then
+# press Publish. After that it cannot be changed (immutable releases).
+# See packaging/BUILD.md, "Making a release".
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, e.g. v0.10.0 (already pushed, not published yet)"
+        required: true
+      intel:
+        description: "Also build for Intel Macs (x86_64)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check the tag against the version
+        run: |
+          VERSION=$(python3 -c 'import sys; sys.path.insert(0, "packaging"); from spec_support import read_version; print(read_version("."))')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          case "$TAG" in
+            "v$VERSION" | "v$VERSION-"*) ;;
+            *) echo "::error::tag $TAG does not fit version $VERSION in pyproject.toml"
+               exit 1 ;;
+          esac
+
+      - name: Create the draft, or use the one that is there
+        run: |
+          # This address knows published releases only, never drafts.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2>/dev/null; then
+            echo "::error::$TAG is already published and cannot take files; use a new tag"
+            exit 1
+          fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            # The notes: this version's section of the changelog.
+            awk -v want="$VERSION" '/^## /{on = ($2 == want); next} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --draft --verify-tag \
+              --title "HelSpin $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: Attach the source zip
+        run: |
+          ZIP="$RUNNER_TEMP/helspin-$VERSION.zip"
+          git archive --format=zip --prefix=helspin/ -o "$ZIP" HEAD
+          gh release upload "$TAG" "$ZIP" --clobber
+
+  linux:
+    needs: draft
+    uses: ./.github/workflows/linux-installer.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  macos:
+    needs: draft
+    uses: ./.github/workflows/macos-dmg.yml
+    with:
+      tag: ${{ inputs.tag }}
+      intel: ${{ inputs.intel }}
+    secrets: inherit
+
+  windows:
+    needs: draft
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  complete:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that the draft has every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          FILES=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          echo "$FILES"
+          for part in '-linux-x86_64\.tar\.gz$' '-arm64\.dmg$' '-setup\.exe$' '^helspin-.*\.zip$'; do
+            echo "$FILES" | grep -q -e "$part" || { echo "::error::missing: $part"; exit 1; }
+          done
+          echo "The draft is complete. Look at it, then press Publish." >> "$GITHUB_STEP_SUMMARY"

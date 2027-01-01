@@ -197,3 +197,27 @@ def test_running_main_module_as_a_script_is_what_failed(tmp_path):
     )
     assert result.returncode != 0
     assert "relative import" in result.stderr
+
+
+# -- releases: Linux, macOS and Windows, always together ----------------------------
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+@pytest.mark.parametrize(
+    "workflow", ["linux-installer.yml", "macos-dmg.yml", "windows-installer.yml"]
+)
+def test_a_release_builds_for_every_system(workflow):
+    release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    assert f"uses: ./.github/workflows/{workflow}" in release
+    assert "workflow_call:" in (WORKFLOWS / workflow).read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="file modes do not exist there")
+@pytest.mark.parametrize(
+    "script", ["build_linux.sh", "linux/install.sh", "linux/uninstall.sh"]
+)
+def test_linux_scripts_can_be_run(script):
+    path = PACKAGING / script
+    assert os.access(path, os.X_OK)
+    subprocess.run(["bash", "-n", str(path)], check=True)

@@ -89,6 +89,13 @@ It gave wrong 1H ppm for spectra of which only part of the 1H width is stored
 (STSI, as in most HSQCs cut at the water). **Save lists from such spectra
 again.**
 
+### Added: an installer for Linux
+
+- `HelSpin-<version>-linux-x86_64.tar.gz`: unpack, run `./install.sh`. No Python
+  or conda. For Ubuntu 20.04, Debian 11, RHEL / Rocky / AlmaLinux 8 and newer.
+- Every release now has installers for Linux, macOS and Windows; one command
+  builds them all (`packaging/BUILD.md`, "Making a release").
+
 ## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Fixed: which TRACT experiment is shown

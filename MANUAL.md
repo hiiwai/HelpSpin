@@ -35,7 +35,11 @@ If the image is not notarised by Apple, the first launch is blocked
 15 and later, right-click → Open no longer gets past this. `INSTALL.md` has
 the details and a Terminal alternative.
 
-Otherwise, and on Windows and Linux, see `INSTALL.md`. Linux needs one system
+On Windows, run `HelSpin-<version>-setup.exe`. On Linux, unpack
+`HelSpin-<version>-linux-x86_64.tar.gz` and run `./install.sh` in it. Neither
+needs Python or conda.
+
+Otherwise, see `INSTALL.md`. Installed with Python, Linux needs one system
 library (`libxcb-cursor0`) before the first run.
 
 ---

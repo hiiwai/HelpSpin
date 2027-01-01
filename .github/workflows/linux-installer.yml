@@ -1,0 +1,53 @@
+name: Linux installer
+
+# Builds HelSpin-<version>-linux-x86_64.tar.gz in an Ubuntu 20.04 container
+# (packaging/build_linux.sh says why) and attaches it to a DRAFT release.
+#
+#   gh workflow run linux-installer.yml -f tag=v0.10.0
+#
+# The build script comes from the branch the workflow runs on, the program from
+# the tag, so a tag older than the script can be built too.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v0.10.0 (the release must still be a draft)"
+        required: true
+  # Called by release.yml, which builds for all systems at once.
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          path: program
+      - name: Build
+        run: >
+          docker run --rm -v "$PWD":/work ubuntu:20.04
+          /work/tools/packaging/build_linux.sh /work/program
+      - name: Keep the file as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HelSpin-${{ inputs.tag }}-linux
+          path: program/dist/HelSpin-*-linux-*.tar.gz
+          if-no-files-found: error
+      - name: Attach to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" program/dist/HelSpin-*-linux-*.tar.gz --clobber

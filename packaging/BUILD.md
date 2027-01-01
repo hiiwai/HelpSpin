@@ -1,3 +1,37 @@
+# Making a release
+
+**Every release has installers for Linux, macOS and Windows, all three in the
+draft before it is published.** A published release cannot be changed here
+(immutable releases), and its tag name cannot be used again.
+
+1. The version in `pyproject.toml`, the newest changelog section and the
+   manual must agree; rebuild `MANUAL.pdf`
+   (`python packaging/build_manual.py`). Commit to main.
+2. Tag it and start everything with one command:
+
+   ```
+   git tag -a v<version> -m "HelSpin <version>" && git push origin v<version>
+   gh workflow run release.yml -f tag=v<version>
+   ```
+
+   That makes the draft (notes from the changelog, source zip), builds for the
+   three systems at the same time and attaches the files. Add `-f intel=true`
+   for an Intel Mac image as well.
+3. When the run is green (`gh run list --workflow=release.yml`), open the draft
+   on the Releases page, try an installer, and press **Publish**.
+
+Do not make the release on the web page first: **Publish** there makes it final
+with no files in it, which is how 0.9.44 went out without installers.
+
+If one system fails, for example because GitHub had no free Mac, run only that
+part again: `gh run rerun <run id> --failed`. Each system can also be built on
+its own with `linux-installer.yml`, `macos-dmg.yml` or `windows-installer.yml`.
+Every file is also kept with its run (`gh run download <run id>`).
+
+The rest of this page is about each installer.
+
+---
+
 # Building the HelSpin Windows installer
 
 This produces `HelSpin-<version>-setup.exe`: a single file a colleague
@@ -262,3 +296,30 @@ assume is broken.
 A `.app` is a directory, so Qt's libraries stay visible and replaceable inside
 `Contents/Frameworks` — the one-file mode that would break LGPL compliance is
 not used, and must not be. See `NOTICE`.
+
+---
+
+## Linux: building the .tar.gz
+
+`HelSpin-<version>-linux-x86_64.tar.gz` is a folder with the app, its libraries
+and `install.sh`, which installs it for one user without administrator rights.
+From the repository root, on any machine with Docker:
+
+```
+docker run --rm -v "$PWD":/src -w /src ubuntu:20.04 packaging/build_linux.sh
+```
+
+The result is in `dist/`. On an Apple Silicon Mac add `--platform linux/amd64`
+(slow); `linux-installer.yml` does the same on GitHub.
+
+- **The old system is on purpose.** A frozen app needs at least the glibc it was
+  built with. The script refuses a result that needs more than glibc 2.28, so it
+  runs on Ubuntu 20.04, Debian 11, RHEL / Rocky / Alma 8 and anything newer.
+- **Qt is held at PySide6 6.9.3** for the same reason; 6.10 and later need glibc
+  2.34. macOS and Windows use the newest.
+- Libraries every desktop has (glib, fontconfig, libstdc++, ...) are left out of
+  the package: the graphics drivers and fonts need the system's own.
+- With PySide6 6.9 `menuBar().actions()[0].menu()` loses the menu as soon as the
+  temporary action is gone ("Internal C++ object already deleted"). Five tests do
+  that and fail on 6.9; the app does not. Keep the action in a variable.
+- The folder stays a folder, never one file, for the LGPL (see above).

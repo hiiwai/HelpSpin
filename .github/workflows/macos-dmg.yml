@@ -32,6 +32,15 @@ on:
         description: "Also build for Intel Macs (x86_64)"
         type: boolean
         default: false
+  # Called by release.yml, which builds for all systems at once.
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      intel:
+        type: boolean
+        default: false
 
 permissions:
   contents: write
