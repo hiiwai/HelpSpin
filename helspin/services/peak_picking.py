@@ -36,6 +36,7 @@ RESOURCES = Path(__file__).resolve().parent.parent / "resources" / "mrai"
 MIN_SNR = 4.0                 # MR-Ai looks at nothing lower
 USUAL_SNR = 5.0
 MR_AI, ARTINA, DEEP, SIMPLE = "mrai", "artina", "deep", "simple"
+NAMES = {MR_AI: "MR-Ai", ARTINA: "ARTINA", DEEP: "DEEP Picker", SIMPLE: "All maxima"}
 JUDGED = (MR_AI, ARTINA, DEEP)      # methods that give every candidate a score
 TOP_WIDTHS = 3.0              # np looks for a top no further away than this
 SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
@@ -47,6 +48,7 @@ ARTINA_CUT = 0.9              # it is sure of too much: 0.5 keeps more noise
 # DEEP Picker is nearly as confident of noise as of peaks, so the height counts
 # too: a peak this many times above the noise gets half its confidence.
 DEEP_HALF = 15.0
+DOUBT = 6.0                   # odds this many times below the cut: still doubtful
 ARTINA_MOST = 4000            # the strongest maxima; each takes about 10 ms
 
 
@@ -154,6 +156,17 @@ class Session:
         ok[list(self.kept)] = True
         ok[list(self.removed)] = False
         return ok
+
+    def doubtful(self) -> np.ndarray:
+        """Candidates left out by their score alone, and only just."""
+        if self.method not in JUDGED or not len(self.candidates.at):
+            return np.zeros(0, dtype=int)
+        ok = self._considered() & ~self.shown()
+        ok[list(self.removed)] = False
+        # the score whose odds are DOUBT times smaller than those of the cut
+        odds = self.cut / max(1 - self.cut, 1e-9) / DOUBT
+        ok &= self.scores >= odds / (1 + odds)
+        return np.flatnonzero(ok)
 
     def peaks(self) -> PeakList:
         found = []

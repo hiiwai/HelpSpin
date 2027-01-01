@@ -502,6 +502,12 @@ def test_pp_and_loaded_spectra_follow_each_other(window, expno, second, qtbot):
 
 
 @pytest.fixture
+def edit_on_plot(monkeypatch):
+    """Editing on HelSpin's own plot, switched off since Peak lists."""
+    monkeypatch.setattr(MainWindow, "EDIT_PEAKS_ON_PLOT", True)
+
+
+@pytest.fixture
 def both(window, expno, qtbot):
     """HelSpin with a spectrum plotted and the PP window open on it."""
     window.resize(1000, 700)
@@ -540,6 +546,7 @@ def test_crosses_sit_on_the_peaks_of_the_plot(both, expno):
         assert trace.matrix[row, column] > 0.9 * near.max()
 
 
+@pytest.mark.usefixtures("edit_on_plot")
 def test_editing_on_the_plot_edits_the_list_and_back(both, qtbot):
     canvas, panel = both._canvas._canvas, both._peaks_panel
     at = _on_plot(both, 118.0, 8.2)
@@ -557,6 +564,7 @@ def test_editing_on_the_plot_edits_the_list_and_back(both, qtbot):
     assert sum(len(a.get_xdata()) for a in _crosses(both)) == POSITIVE
 
 
+@pytest.mark.usefixtures("edit_on_plot")
 def test_the_plot_menu_names_the_peak(both):
     canvas = both._canvas
     _context(canvas, 118.0, 8.2)
@@ -570,6 +578,7 @@ def test_the_plot_menu_names_the_peak(both):
     assert "hp: add peak here" not in texts and _crosses(both)
 
 
+@pytest.mark.usefixtures("edit_on_plot")
 def test_mp_moves_a_peak_and_keeps_its_number(both, qtbot):
     """Asked for: "how can I move the peaks ... mp from the right click menu?"."""
     panel = both._peaks_panel
@@ -594,6 +603,7 @@ def test_mp_moves_a_peak_and_keeps_its_number(both, qtbot):
         assert panel.model.rowCount() == POSITIVE and not panel.session.moved
 
 
+@pytest.mark.usefixtures("edit_on_plot")
 def test_np_moves_one_or_all_selected_peaks(both, qtbot):
     panel, canvas = both._peaks_panel, both._canvas
     home = {p.ident: p.ppm for p in panel.model.rows}
@@ -621,6 +631,7 @@ def test_np_moves_one_or_all_selected_peaks(both, qtbot):
                                                     abs=1e-3)
 
 
+@pytest.mark.usefixtures("edit_on_plot")
 @pytest.mark.parametrize("zoom", [False, True])
 def test_ctrl_drag_moves_the_peak_and_not_the_spectrum(both, qtbot, zoom):
     """Reported: "currently spectra move not a peak selected"."""

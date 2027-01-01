@@ -1216,8 +1216,10 @@ Training (below) is later too, without a version.
 - **Layers**: `domain/p3_net.py` (the networks in numpy), `domain/peaks.py`
   (candidates and 13 measurements each), `domain/peak_ranker.py` (one score from
   those), `domain/peak_list.py` (formats), `infrastructure/peak_spectrum.py`
-  (Bruker, NMRPipe, XEASY), `services/peak_picking.py` (`Session`: what is shown,
-  corrections, undo), `services/checked_spectra.py`, `ui/peaks_panel.py`.
+  (Bruker, NMRPipe, XEASY), `infrastructure/peak_files.py` (reads saved lists),
+  `services/peak_picking.py` (`Session`: what is shown,
+  corrections, undo), `services/checked_spectra.py`, `ui/peaks_panel.py`,
+  `ui/peak_lists.py` (the lists on the main plot).
 - **No TensorFlow**: P3's own README reports it aborting on Apple M-series
   Macs. `tests/p3_reference.npz` holds outputs of the original models; the numpy
   version must stay within 1e-5 of them (`tests/test_p3_net.py`).
@@ -1257,6 +1259,34 @@ Training (below) is later too, without a version.
 - **Numbers**: candidates are numbered surest first, so the cut-off slider
   never renumbers a peak.
 - Nothing of this is imported at start-up (pinned by `tests/test_peaks_panel.py`).
+
+### Two windows, two jobs
+
+Hideo, 2027-01-01: "PP canvas and main canvas is identical. is this good idea?
+Main would be good to show several peak list", then "not happy" while they were.
+
+- **PP edits one list, the main plot shows several** (`PeakListsPanel`, rows are
+  `ShownList`). A row per spectrum and method: `_take_peak_list` in
+  `__main__.py` updates the row of the list open in PP; a row of another method
+  keeps its last state. Rows of spectra not plotted wait, so undo brings them back.
+- **The main plot draws `PeakLayer`s and has no edit target.** Hideo has not
+  confirmed "editing only in PP": `MainWindow.EDIT_PEAKS_ON_PLOT = True` brings
+  clicks, hp, mp, np and dp back there. The tests of that run with it on.
+- **Follow main** (on): one spectrum, range and contours in both, through
+  `MapLink`. Off: nothing crosses over in either direction.
+- **Doubtful** (`Session.doubtful`): odds at most 6 times below the cut. My pick.
+- Agreement of two lists uses PP's typical peak width where known, else 0.03 ppm
+  1H and 0.3 ppm in 15N and 13C.
+- Not done: lists in sessions, opening a saved list in PP for editing, a colour
+  per spectrum for titrations.
+
+### Build numbers
+
+Test builds of one version are `0.10.0+build2` in `pyproject.toml`, shown as
+"0.10.0 build 2" (`VERSION_TEXT`). pip does not replace an installed 0.10.0 with
+another 0.10.0 from git, but it does when the build number differs. **Raise it
+with every delivery and take it off for the merge and for installers.** The
+first 0.10.0 had none.
 
 ### Roles of the methods (settled by Hideo, 2027-01-01)
 

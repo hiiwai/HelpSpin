@@ -64,13 +64,12 @@ from ..domain.peak_list import (
     WRITERS,
     PeakList,
     PeakListError,
-    from_json,
-    from_xeasy,
     match,
 )
 from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
 from ..infrastructure import artina_model, deep_picker
+from ..infrastructure.peak_files import READABLE, read_peak_list
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
 from ..services.peak_picking import (
@@ -313,6 +312,11 @@ class PeaksPanel(QWidget):
             "The spectrum shown here: the 2D spectra on the plot and those opened in\n"
             "this window. Corrections are kept when you switch.")
         self.which.activated.connect(self._which_chosen)
+        self.follow = QCheckBox("Follow main")
+        self.follow.setChecked(True)
+        self.follow.setToolTip(
+            "On: the same spectrum, zoom and contours here and in the main window.\n"
+            "Off: this window keeps its own, for example zoomed in on one peak.")
 
         self.method = QComboBox()
         self.method.addItem("MR-Ai (recommended)", MR_AI)
@@ -431,6 +435,7 @@ class PeaksPanel(QWidget):
         top.addWidget(QLabel("Spectrum"))
         top.addWidget(self.which, 1)
         top.addWidget(self.btn_open)
+        top.addWidget(self.follow)
         side.addLayout(top)
         side.addWidget(pick)
         side.addWidget(self.table, 1)
@@ -464,11 +469,19 @@ class PeaksPanel(QWidget):
             box.valueChanged.connect(lambda v, act=act: act(0, v))
         self.numbers = QCheckBox("Numbers")
         self.numbers.setToolTip("Write each peak's label, or its number, beside it")
-        self.numbers.toggled.connect(self._draw_peaks)
+        self.scores = QCheckBox("Scores")
+        self.scores.setToolTip("Write each peak's score beside it")
+        self.doubtful = QCheckBox("Doubtful")
+        self.doubtful.setChecked(True)
+        self.doubtful.setToolTip(
+            "Grey crosses: places that just missed the least score. They are not in\n"
+            "the list; double-click one to add it.")
+        for box in (self.numbers, self.scores, self.doubtful):
+            box.toggled.connect(self._draw_peaks)
         bar = QHBoxLayout()
         for w in (QLabel("Y scale"), self.scale, QLabel("Contours"), self.levels,
                   QLabel("Factor"), self.factor, QLabel("Base \u03c3"), self.base,
-                  self.numbers):
+                  self.numbers, self.scores, self.doubtful):
             bar.addWidget(w)
         bar.addStretch(1)
         self.hint = QLabel(HINT)
@@ -656,6 +669,7 @@ class PeaksPanel(QWidget):
         if spectra != self._plotted:
             self._plotted = dict(spectra)
             self._fill_which()
+            self._sync()
 
     def _fill_which(self) -> None:
         names = dict(self._plotted)
@@ -989,12 +1003,20 @@ class PeaksPanel(QWidget):
             ppm = np.array([p.ppm for p in self.compared.peaks], dtype=float)
             other = np.column_stack([a.point(ppm[:, d])
                                      for d, a in enumerate(self.spectrum.axes)])
-        named = self.numbers.isChecked() and len(found) <= MAX_NUMBERS
+        few = len(found) <= MAX_NUMBERS
+        named, scored = self.numbers.isChecked() and few, self.scores.isChecked() and few
+
+        def beside(p) -> str:
+            return " ".join([(p.label or str(p.ident))] * named
+                            + [f"{p.score:.2f}"] * (scored and math.isfinite(p.score)))
+        maybe = self.session.doubtful() if self.doubtful.isChecked() else []
         return PeakMarks(points, [p.ident for p in found],
                          np.array([p.origin == HAND for p in found], dtype=bool),
                          np.array([p.ident in chosen for p in found], dtype=bool),
-                         [(p.label or str(p.ident)) if named else "" for p in found],
-                         other, [p.ppm for p in found])
+                         [beside(p) for p in found], other, [p.ppm for p in found],
+                         self.session.candidates.points[maybe] if len(maybe) else None,
+                         [f"{self.session.scores[i]:.2f}" if scored else ""
+                          for i in maybe])
 
     def add_at_point(self, f1: float, f2: float) -> None:
         """Add a peak where HelSpin's plot was clicked."""
@@ -1074,6 +1096,9 @@ class PeaksPanel(QWidget):
         self.btn_undo.setEnabled(s is not None and s.can_undo)
         self.btn_save.setEnabled(s is not None and bool(self.model.rows))
         self.btn_compare.setEnabled(s is not None)
+        # lists of a plotted spectrum are compared on the plot, in Peak lists
+        self.btn_compare.setVisible(self.compared is not None
+                                    or self._path not in self._plotted)
         self.btn_compare.setText("Compare\u2026" if self.compared is None
                                  else "Stop comparing")
         self.btn_checked.setEnabled(s is not None and s.ranker is not None
@@ -1215,21 +1240,7 @@ class PeaksPanel(QWidget):
         """Show another list of this spectrum beside the picked peaks."""
         if self.spectrum is None:
             raise PeakListError("open the spectrum first")
-        path = Path(path)
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            raise PeakListError(f"could not read {path}: {exc}") from exc
-        if path.suffix.lower() == ".json":
-            other = from_json(text)
-            if other.ndim != self.spectrum.ndim:
-                raise PeakListError(f"a {other.ndim}D peak list cannot be used on a "
-                                    f"{self.spectrum.ndim}D")
-        else:
-            other = from_xeasy(text, [a.nucleus for a in self.spectrum.axes],
-                               [a.limits for a in self.spectrum.axes])
-        other.spectrum = path.name
-        self.compared = other
+        self.compared = read_peak_list(path, self.spectrum.axes)
         self._draw_peaks()
         self._sync()
 
@@ -1241,7 +1252,7 @@ class PeaksPanel(QWidget):
             return
         name, _ = QFileDialog.getOpenFileName(
             self, "Peak list to compare with", str(self._last_dir or Path.home()),
-            "Peak lists (*.peaks *.json);;All files (*)")
+            READABLE)
         if name:
             try:
                 self.compare(name)

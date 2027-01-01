@@ -27,6 +27,7 @@ from matplotlib.colors import is_color_like
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
+from matplotlib.patheffects import withStroke
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
 
@@ -177,6 +178,19 @@ class PeakMarks:
     names: list                            # written beside the cross; "" = nothing
     other: np.ndarray | None = None        # (m, 2) of a list compared with these
     ppm: list | None = None                # (F1, F2) as the peak list gives them
+    doubtful: np.ndarray | None = None     # (k, 2) left out, but only just
+    doubtful_names: list | None = None
+
+
+@dataclass
+class PeakLayer:
+    """One peak list shown, not edited, on a 2D map: see ui/peak_lists.py."""
+
+    title: str                             # in the key on the plot
+    points: np.ndarray                     # (n, 2), as in PeakMarks
+    colour: str
+    marker: str
+    names: list                            # "" = nothing beside the peak
 
 
 class _MapStats:
@@ -766,6 +780,7 @@ class SpectrumCanvas(QWidget):
         # Crosses, by spectrum path; the peak window fills them. The target is
         # the one spectrum whose peaks a click or the menu acts on.
         self._peak_marks: dict[Path, PeakMarks] = {}
+        self._peak_layers: dict[Path, list[PeakLayer]] = {}
         self._peak_target: Path | None = None
         self._peak_artists: list = []
         self._context_axes = None
@@ -2346,6 +2361,7 @@ class SpectrumCanvas(QWidget):
     # ------------------------------------------------------------ peak crosses
 
     PEAK_COLOUR, PEAK_CHOSEN, PEAK_OTHER = "#D62728", "#FF9900", "#1B9E77"
+    PEAK_DOUBTFUL = "#8A8A8A"
     PEAK_PICK_PIXELS = 12
     PEAK_GRAB_PIXELS = 20
 
@@ -2357,6 +2373,11 @@ class SpectrumCanvas(QWidget):
             self._peak_marks.pop(path, None)
         else:
             self._peak_marks[path] = marks
+        self._refresh_peak_marks()
+
+    def set_peak_layers(self, layers: dict[Path, list[PeakLayer]]) -> None:
+        """The peak lists shown on each spectrum, drawn in this order."""
+        self._peak_layers = {Path(path): found for path, found in layers.items()}
         self._refresh_peak_marks()
 
     def set_peak_target(self, path) -> None:
@@ -2392,8 +2413,41 @@ class SpectrumCanvas(QWidget):
                     if marks is not None:
                         yield ax, trace, marks
 
+    def _name_peak(self, ax, name: str, y: float, x: float, colour: str) -> None:
+        text = ax.annotate(name, (x, y), xytext=(4, 4), textcoords="offset points",
+                           fontsize=7, color=colour, clip_on=True,
+                           annotation_clip=True, zorder=4.5,
+                           path_effects=[withStroke(linewidth=2, foreground="white")])
+        text.set_in_layout(False)
+        self._peak_artists.append(text)
+
+    def _draw_peak_layers(self) -> None:
+        for ax, maps in self._map_axes:
+            key = []
+            for trace in maps:
+                if trace.path is None or trace.is_difference:
+                    continue
+                for layer in self._peak_layers.get(Path(trace.path), ()):
+                    at = self._peak_ppm(trace, layer.points)
+                    drawn = ax.plot(
+                        at[:, 1], at[:, 0], linestyle="none", marker=layer.marker,
+                        markersize=8, markerfacecolor="none", color=layer.colour,
+                        label=layer.title, scalex=False, scaley=False, zorder=5)
+                    self._peak_artists += drawn
+                    key += drawn
+                    for (y, x), name in zip(at, layer.names, strict=True):
+                        if name:
+                            self._name_peak(ax, name, y, x, layer.colour)
+            if len(key) > 1 and self._labels_visible:
+                box = ax.legend(handles=key, loc="upper right", framealpha=0.85,
+                                fontsize=6 * self._label_scale, handletextpad=0.1,
+                                labelspacing=0.2, borderpad=0.3, markerscale=0.7)
+                box.set_in_layout(False)
+                self._peak_artists.append(box)
+
     def _draw_peak_marks(self) -> None:
         self._peak_artists = []
+        self._draw_peak_layers()
         for ax, trace, marks in self._peak_maps():
             at = self._peak_ppm(trace, marks.points)
             target = Path(trace.path) == self._peak_target
@@ -2411,17 +2465,19 @@ class SpectrumCanvas(QWidget):
                 there = self._peak_ppm(trace, marks.other)
                 put(np.ones(len(there), dtype=bool), at=there, marker="s", markersize=9,
                     markerfacecolor="none", color=self.PEAK_OTHER, zorder=4)
+            if target and marks.doubtful is not None:
+                there = self._peak_ppm(trace, marks.doubtful)
+                put(np.ones(len(there), dtype=bool), at=there, marker="+", markersize=7,
+                    color=self.PEAK_DOUBTFUL, zorder=4.8)
+                for (y, x), name in zip(there, marks.doubtful_names or (), strict=False):
+                    if name:
+                        self._name_peak(ax, name, y, x, self.PEAK_DOUBTFUL)
             if target:
                 put(marks.chosen, marker="o", markersize=13, markerfacecolor="none",
                     markeredgewidth=1.8, color=self.PEAK_CHOSEN, zorder=6)
                 for (y, x), name in zip(at, marks.names, strict=True):
                     if name:
-                        text = ax.annotate(
-                            name, (x, y), xytext=(4, 4), textcoords="offset points",
-                            fontsize=7, color="#333333", clip_on=True,
-                            annotation_clip=True, zorder=5)
-                        text.set_in_layout(False)
-                        self._peak_artists.append(text)
+                        self._name_peak(ax, name, y, x, "#333333")
 
     def _target_on(self, ax):
         """The map being edited if it is drawn on these axes, else None."""

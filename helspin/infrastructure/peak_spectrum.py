@@ -67,16 +67,48 @@ def _number(parameters: dict, key: str) -> float:
         raise PeakError(f"{key} is missing from the processing parameters") from None
 
 
-def _bruker(path: Path) -> PeakSpectrum:
-    import nmrglue as ng
+_NAMES = {"2rr": 2, "3rrr": 3}
 
-    names = {"2rr": 2, "3rrr": 3}
+
+def _bruker_folder(path: Path) -> tuple[Path, Path]:
+    """(expno, procno folder) with the processed 2D or 3D."""
+    names = _NAMES
     expno, procno = split_procno(path)
     folder = expno / "pdata" / str(procno)
     if not is_procno_path(path) and not any((folder / f).is_file() for f in names):
         # as the plot does: no spectrum in procno 1 -> the first procno with one
         folder = next((c for c in procnos_in(expno)
                        if any((c / f).is_file() for f in names)), folder)
+    return expno, folder
+
+
+def _bruker_axis(p: dict, acquired: Path, size: int) -> PpmAxis:
+    mhz = _number(p, "SF")
+    nucleus = strip_jcamp(p.get("AXNUC")) or ""
+    if not nucleus and acquired.is_file():                 # TopSpin 1 and older
+        nucleus = strip_jcamp(read_acqus(acquired).get("NUC1")) or ""
+    # OFFSET and SW_p describe the points stored, also of a strip transform
+    # (STSI), where acqus has the full width.
+    return PpmAxis(nucleus, size, _number(p, "OFFSET"), _number(p, "SW_p") / mhz, mhz)
+
+
+def axes_of_2d(path, shape) -> tuple[PpmAxis, ...]:
+    """The axes of a processed Bruker 2D of this size, without its data."""
+    expno, folder = _bruker_folder(Path(path))
+    found = []
+    for key, size in zip(("proc2s", "procs"), shape, strict=True):
+        if not (folder / key).is_file():
+            raise PeakError(f"{folder / key} is missing")
+        found.append(_bruker_axis(read_acqus(folder / key),
+                                  expno / key.replace("proc", "acqu"), size))
+    return tuple(found)
+
+
+def _bruker(path: Path) -> PeakSpectrum:
+    import nmrglue as ng
+
+    names = _NAMES
+    expno, folder = _bruker_folder(path)
     ndim = next((n for f, n in names.items() if (folder / f).is_file()), 0)
     if not ndim:
         raise PeakError(
@@ -94,18 +126,8 @@ def _bruker(path: Path) -> PeakSpectrum:
             raise PeakError(f"{folder}: the data do not have the size SI says "
                             f"({data.size} points, SI {sizes})")
         raise PeakError(f"{folder}: the submatrix layout could not be read")
-    axes = []
-    acquired = {"procs": "acqus", "proc2s": "acqu2s", "proc3s": "acqu3s"}
-    for key, size in zip(keys, data.shape, strict=True):
-        p = dic.get(key) or {}
-        mhz = _number(p, "SF")
-        nucleus = strip_jcamp(p.get("AXNUC")) or ""
-        if not nucleus and (expno / acquired[key]).is_file():     # TopSpin 1 and older
-            nucleus = strip_jcamp(read_acqus(expno / acquired[key]).get("NUC1")) or ""
-        # OFFSET and SW_p describe the points stored, also of a strip transform
-        # (STSI), where acqus has the full width.
-        axes.append(PpmAxis(nucleus, size, _number(p, "OFFSET"),
-                            _number(p, "SW_p") / mhz, mhz))
+    axes = [_bruker_axis(dic.get(key) or {}, expno / key.replace("proc", "acqu"), size)
+            for key, size in zip(keys, data.shape, strict=True)]
     program = ""
     if (expno / "acqus").is_file():
         program = strip_jcamp(read_acqus(expno / "acqus").get("PULPROG")) or ""

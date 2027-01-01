@@ -871,8 +871,8 @@ allow passing the model on. Please cite the paper when you use it.
 ARTINA takes longer than MR-Ai: about 10 to 20 seconds for a 2D, and up to
 about two minutes for a 3D. It judges the 4000 strongest maxima; the window says when
 there were more. **Auto** is a fixed 0.90 here. Because the lists of the two
-methods come from different networks, **Save list…** in one and **Compare…** in
-the other shows where they disagree.
+methods come from different networks, **Peak lists** in the main window
+shows where they disagree.
 
 **DEEP Picker has to be installed once.** The first time you choose it, HelSpin
 asks: **Install** fetches its source code from its authors (github.com) and the
@@ -889,12 +889,15 @@ than MR-Ai.
 The map is HelSpin's own plot and is used the same way: the wheel changes the
 contour height; with **X zoom** or **Y zoom** on, the wheel zooms and a box can
 be dragged; **Full** shows everything. When the spectrum is also on the main
-plot, range, contours and colours are kept the same in both, whichever you
-change.
+plot, the spectrum, range, contours and colours are kept the same in both,
+whichever you change. Untick **Follow main** to let this window go its own way,
+for example zoomed in on one peak while the main window shows everything.
 
 Found peaks are red **+**, peaks added or moved by hand red **×**, and selected
-ones have an orange ring. They are drawn on the main plot too, and everything
-below works in either place while the PP window is open.
+ones have an orange ring. Grey **+** are doubtful places that just missed the
+least score: they are not in the list, and a double-click adds one (**Doubtful**
+hides them). **Scores** writes the score beside each peak, **Numbers** its
+number or label. Peaks are corrected only in this window:
 
 | | |
 |---|---|
@@ -913,8 +916,33 @@ A 3D is listed in the table and not drawn.
 (`.list`), TopSpin (`.xml`), as a table (`.csv`) or as HelSpin's own file
 (`.json`). The Bruker pulse program, nuclei and field are written too, except in
 Sparky lists, which have no place for them. Peaks are unassigned; a typed label is written as a comment or an
-annotation. **Compare…** lays another `.peaks` or `.json` list of the same
-spectrum over the map as green squares and counts what agrees.
+annotation. To compare lists, use Peak lists in the main window. For a 3D, or a
+spectrum that is not on the main plot, **Compare…** here counts what agrees with
+another `.peaks` or `.json` list, and shows it on a 2D as green squares.
+
+### Peak lists in the main window
+
+The PP window is for making one list; the main window shows several at once.
+With a 2D on the plot, **Peak lists** appears below Loaded spectra.
+
+![Peak lists on the main plot](docs/img/peak_lists.png)
+
+- **Each method you pick with in PP has its own row.** The one open in PP follows
+  your corrections; the others stay as they were. So pick with MR-Ai, then
+  choose ARTINA or DEEP Picker in PP, and both are on the plot.
+- **Add…** shows a saved list (`.peaks` or HelSpin `.json`) on the spectrum
+  selected in Loaded spectra.
+- The tick switches a list on and off. Each has its own colour and mark;
+  **Colour** changes the colour. With more than one list, the plot has a key
+  (hidden with **Labels**), also in saved and copied images.
+- **Select two lists of one spectrum** to see how many peaks are in both and how
+  many only in one. With just two ticked, that is shown without selecting.
+- **Numbers** writes the labels or numbers beside the peaks.
+- With several spectra on the plot, each list stays on its own spectrum. Take a
+  spectrum off and its lists go with it; they return when it is plotted again.
+
+Peaks cannot be changed on this plot. Lists are not saved with a session yet:
+save them in PP with **Save list…** and add them again.
 
 **Keep as checked** copies the spectrum and its peaks into HelSpin's own folder
 once you have corrected them, with the pulse program, nuclei and field, as training material for later versions. The

@@ -26,21 +26,26 @@ displaying it", "helspin and update ... with PP function".
   move peaks to the nearest top (prototype).
 - **Lists** for CYANA / XEASY, Sparky, TopSpin, as CSV or as HelSpin's own file.
   The Bruker pulse program, nuclei and field are saved with them, except in
-  Sparky lists, which have no place for them. Another list can be laid over the
-  picked one to compare them.
+  Sparky lists, which have no place for them.
 - **Keep as checked** stores a corrected spectrum for training later. Nothing
   learns from these yet.
 
-### Added: the PP window and the plot work as one
+### Added: peak lists on the plot, in step with the PP window
 
+- **The main window compares, the PP window edits.** Asked for: "Main would be
+  good to show several peak list. but not on PP canvas".
+- **Peak lists**, below Loaded spectra, shows several lists on the plot, each with
+  its own colour, mark and tick: one for every method picked with in PP, and
+  saved `.peaks` and `.json` lists. It counts what two lists have in common.
+  The key and the peaks are in saved and copied images.
+- **Doubtful** in the PP window marks places that just missed the least score;
+  **Scores** writes the scores beside the peaks.
+- **Follow main** in the PP window keeps spectrum, range and contours the same in
+  both; off, each keeps its own.
 - **The map in the PP window is HelSpin's own plot**: same wheel, X and Y zoom,
-  range boxes, contour settings, colours and right-click menu. Range, contours
-  and colours follow in both directions.
-- PP… shows the spectrum selected in Loaded spectra and follows when another is
-  selected. A list in the window switches between spectra; corrections and
+  range boxes, contour settings, colours and right-click menu.
+- PP… shows the spectrum selected in Loaded spectra. A list in the window switches between spectra; corrections and
   settings of each are kept.
-- Peaks are drawn on HelSpin's plot too, can be corrected there, and stay when
-  the PP window is closed.
 
 ### Added: ARTINA and DEEP Picker, for comparison only
 
