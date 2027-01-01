@@ -70,11 +70,12 @@ from ..domain.peak_list import (
 )
 from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
-from ..infrastructure import artina_model
+from ..infrastructure import artina_model, deep_picker
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
 from ..services.peak_picking import (
     ARTINA,
+    DEEP,
     JUDGED,
     MR_AI,
     SIMPLE,
@@ -316,12 +317,14 @@ class PeaksPanel(QWidget):
         self.method = QComboBox()
         self.method.addItem("MR-Ai (recommended)", MR_AI)
         self.method.addItem("ARTINA", ARTINA)
+        self.method.addItem("DEEP Picker (2D, overlapped peaks)", DEEP)
         self.method.addItem("Everything above the noise", SIMPLE)
         self.method.setToolTip(
             "MR-Ai judges the shape of every candidate with the trained P3 networks\n"
             "and gives it a score. ARTINA (Klukowski 2022) judges every maximum with\n"
-            "its own network, from the picture around it. The last choice takes\n"
-            "every maximum.")
+            "its own network, from the picture around it. DEEP Picker (Li 2021) looks\n"
+            "along every row and column and also finds shoulders. The last choice\n"
+            "takes every maximum.")
         self.btn_pick = QPushButton("Pick peaks")
         self.btn_pick.setToolTip("Pick this spectrum again from the beginning")
         self.btn_pick.clicked.connect(self._pick_or_stop)
@@ -686,56 +689,87 @@ class PeaksPanel(QWidget):
         def work(report):
             weights = (artina_model.load(self.model_folder())
                        if settings.method == ARTINA else None)
-            return start(spectrum, settings, progress=report, artina=weights)
+            found = (deep_picker.find(self.program_folder(), spectrum,
+                                      settings.min_snr, report)
+                     if settings.method == DEEP else None)
+            return start(spectrum, settings, progress=report, artina=weights,
+                         deep=found)
         self._start(work, self._on_picked)
         self.summary.setText(f"{spectrum.name}: picking\u2026")
 
-    # -------------------------------------------------- ARTINA's trained model
+    # ------------------------------------- what HelSpin may not bring along
 
     @staticmethod
     def model_folder() -> Path:
         return data_dir() / "models"
 
-    def _ask_for_model(self) -> str:                              # pragma: no cover
+    @staticmethod
+    def program_folder() -> Path:
+        return data_dir() / "programs"
+
+    def _ask_for_model(self, method: str) -> str:                 # pragma: no cover
         """"download", "file" or ""."""
+        title, text, more, yes = {
+            ARTINA: ("ARTINA", "ARTINA needs its trained model once.",
+                     "HelSpin may not include it. It comes from its authors at "
+                     "nmrtist.org, who allow non-commercial use; please cite Klukowski "
+                     "et al., Nat. Commun. 13, 6151 (2022).\n\n"
+                     "Download fetches about 20 MB. Choose file takes "
+                     "ARTINA_peak_picking.zip or fold_1.h5 from it, if you already "
+                     "have one.", "Download"),
+            DEEP: ("DEEP Picker", "DEEP Picker has to be installed once.",
+                   "It is a separate program under GPL 3.0. Install fetches its source "
+                   "code from its authors (github.com/lidawei1975/deep) and the Eigen "
+                   "library from gitlab.com, 16 MB in all, and compiles it on this "
+                   "computer, which takes about a minute. On a Mac this needs Apple's "
+                   "command line tools. Please cite Li et al., Nat. Commun. 12, 5229 "
+                   "(2021).\n\n"
+                   "Choose file takes a deep_picker program you already have.",
+                   "Install"),
+        }[method]
         box = QMessageBox(self)
-        box.setWindowTitle("ARTINA")
-        box.setText("ARTINA needs its trained model once.")
-        box.setInformativeText(
-            "HelSpin may not include it. It comes from its authors at nmrtist.org, "
-            "who allow non-commercial use; please cite Klukowski et al., "
-            "Nat. Commun. 13, 6151 (2022).\n\n"
-            "Download fetches about 20 MB. Choose file takes ARTINA_peak_picking.zip "
-            "or fold_1.h5 from it, if you already have one.")
-        get = box.addButton("Download", QMessageBox.AcceptRole)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setInformativeText(more)
+        get = box.addButton(yes, QMessageBox.AcceptRole)
         choose = box.addButton("Choose file\u2026", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Cancel)
         box.exec()
         return {get: "download", choose: "file"}.get(box.clickedButton(), "")
 
-    def _choose_model_file(self) -> str:                          # pragma: no cover
+    def _choose_model_file(self, method: str) -> str:             # pragma: no cover
+        title, kind = {ARTINA: ("ARTINA's trained model", "ARTINA model (*.zip *.h5)"),
+                       DEEP: ("The deep_picker program", "All files (*)")}[method]
         return QFileDialog.getOpenFileName(
-            self, "ARTINA's trained model", str(self._last_dir or Path.home()),
-            "ARTINA model (*.zip *.h5)")[0]
+            self, title, str(self._last_dir or Path.home()), kind)[0]
 
     def _lacks_model(self) -> bool:
-        return (self.method.currentData() == ARTINA
-                and not artina_model.installed(self.model_folder()))
+        method = self.method.currentData()
+        if method == ARTINA:
+            return not artina_model.installed(self.model_folder())
+        # on a 3D it only says that it cannot; nothing to install for that
+        return (method == DEEP and not deep_picker.installed(self.program_folder())
+                and (self.spectrum is None or self.spectrum.ndim == 2))
 
     def _get_model(self) -> None:
-        """Ask for the model and fetch it, then pick. Given up: the method goes
-        back to what it was."""
-        how, folder = self._ask_for_model(), self.model_folder()
+        """Ask for what the method needs and fetch it, then pick. Given up: the
+        method goes back to what it was."""
+        method = self.method.currentData()
+        how = self._ask_for_model(method)
+        source = self._choose_model_file(method) if how == "file" else ""
+        if method == ARTINA:
+            name, folder = "ARTINA's model", self.model_folder()
+            fetch, take = artina_model.download, artina_model.install_file
+        else:
+            name, folder = "DEEP Picker", self.program_folder()
+            fetch, take = deep_picker.install, deep_picker.install_file
         if how == "download":
-            self._start(lambda report: artina_model.download(folder, report),
-                        lambda _file: self.pick())
-            self.summary.setText("Downloading ARTINA's model\u2026")
+            self._start(lambda report: fetch(folder, report), lambda _file: self.pick())
+            self.summary.setText(f"Installing {name}\u2026")
             return
-        source = self._choose_model_file() if how == "file" else ""
         if source:
-            self._start(lambda _report: artina_model.install_file(folder, source),
-                        lambda _file: self.pick())
-            self.summary.setText("Reading ARTINA's model\u2026")
+            self._start(lambda _report: take(folder, source), lambda _file: self.pick())
+            self.summary.setText(f"Reading {name}\u2026")
             return
         self._do_without_model()
         if self.session is None and self.spectrum is not None:
@@ -1048,6 +1082,9 @@ class PeaksPanel(QWidget):
                              f"maxima; {s.left_out} weaker ones were left out.")
             if s.method == ARTINA and s.spectrum.ndim == 2:
                 notes.append("On 2D test spectra MR-Ai was more accurate than ARTINA.")
+            if s.method == DEEP:
+                notes.append("DEEP Picker finds overlapped peaks well but also takes "
+                             "noise: check the weak peaks.")
             if (s.method == MR_AI and s.spectrum.ndim == 2
                     and {a.nucleus for a in s.spectrum.axes} - {""} != {"15N", "1H"}):
                 notes.append("MR-Ai scores were checked only on 1H-15N 2D spectra; "

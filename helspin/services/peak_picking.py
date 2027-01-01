@@ -22,19 +22,21 @@ from ..domain import artina_net
 from ..domain.peak_list import AUTO, HAND, Peak, PeakList
 from ..domain.peak_ranker import Ranker, automatic_cut
 from ..domain.peaks import (
+    FEATURES,
     Candidates,
     PeakError,
     find_candidates,
     local_maxima,
     noise_level,
     refine,
+    typical_widths,
 )
 
 RESOURCES = Path(__file__).resolve().parent.parent / "resources" / "mrai"
 MIN_SNR = 4.0                 # MR-Ai looks at nothing lower
 USUAL_SNR = 5.0
-MR_AI, ARTINA, SIMPLE = "mrai", "artina", "simple"
-JUDGED = (MR_AI, ARTINA)      # methods that give every candidate a score
+MR_AI, ARTINA, DEEP, SIMPLE = "mrai", "artina", "deep", "simple"
+JUDGED = (MR_AI, ARTINA, DEEP)      # methods that give every candidate a score
 TOP_WIDTHS = 3.0              # np looks for a top no further away than this
 SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
 # ppm per point of the picture ARTINA's network looks at. The authors give no
@@ -42,6 +44,9 @@ SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
 ARTINA_STEPS = {"13C": 0.05, "15N": 0.05, "1H": 0.05}
 ARTINA_DIRECT = 0.007
 ARTINA_CUT = 0.9              # it is sure of too much: 0.5 keeps more noise
+# DEEP Picker is nearly as confident of noise as of peaks, so the height counts
+# too: a peak this many times above the noise gets half its confidence.
+DEEP_HALF = 15.0
 ARTINA_MOST = 4000            # the strongest maxima; each takes about 10 ms
 
 
@@ -353,8 +358,13 @@ class Session:
 
 def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,
           progress: Callable[[float], None] | None = None,
-          artina: artina_net.Weights | None = None) -> Session:
-    """Pick a spectrum from the beginning. ``artina``: the weights for ARTINA."""
+          artina: artina_net.Weights | None = None,
+          deep: np.ndarray | None = None) -> Session:
+    """Pick a spectrum from the beginning.
+
+    ``artina``: the weights for ARTINA. ``deep``: what DEEP Picker found, a row
+    per peak: point in each dimension, height, confidence.
+    """
     data = spectrum.data
     if settings.method == MR_AI:
         candidates = find_candidates(data, network_weights(), min_snr=MIN_SNR,
@@ -370,6 +380,8 @@ def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,
                        MIN_SNR)
     if settings.method == ARTINA:
         return _with_artina(spectrum, settings, artina, progress)
+    if settings.method == DEEP:
+        return _with_deep_picker(spectrum, settings, deep)
     return Session(spectrum, _simple_candidates(data, settings), settings, None, SIMPLE,
                    max(2.0, settings.min_snr))
 
@@ -399,6 +411,33 @@ def _with_artina(spectrum: Any, settings: Settings, weights: artina_net.Weights 
                    left_out=found - len(order))
 
 
+def _with_deep_picker(spectrum: Any, settings: Settings,
+                      found: np.ndarray | None) -> Session:
+    if found is None:
+        raise PeakError("DEEP Picker is not installed")
+    data = spectrum.data
+    points = found[:, :-2]
+    inside = ((points > -0.5) & (points < np.array(data.shape) - 0.5)).all(axis=1)
+    found, points = found[inside], points[inside]
+    if not len(found):
+        raise PeakError("DEEP Picker found no peaks")
+    noise = noise_level(data)
+    floor = max(2.0, settings.min_snr)
+    heights = found[:, -2]
+    strength = np.abs(heights) / noise
+    scores = np.clip(found[:, -1], 0, 1) * strength / (strength + DEEP_HALF)
+    order = np.argsort(-scores, kind="stable")
+    maxima = local_maxima(np.abs(data), floor * noise)
+    candidates = Candidates(
+        points=points[order], at=np.round(points[order]).astype(int),
+        heights=heights[order],
+        probability=np.full(len(order), np.nan, dtype=np.float32),
+        features=np.zeros((len(order), len(FEATURES)), dtype=np.float32), noise=noise,
+        widths=typical_widths(data, maxima) if len(maxima) else np.ones(data.ndim))
+    return Session(spectrum, candidates, settings, None, DEEP, floor,
+                   given=scores[order])
+
+
 def artina_planes(axes: Sequence[Any]) -> tuple[list[int], list[float]]:
     """Which planes ARTINA looks at, and the points of the spectrum per point
     of its picture, in each dimension."""
@@ -413,8 +452,6 @@ def artina_planes(axes: Sequence[Any]) -> tuple[list[int], list[float]]:
 
 def _simple_candidates(data: np.ndarray, settings: Settings) -> Candidates:
     """Plain local maxima above the noise: no network, no judgement."""
-    from ..domain.peaks import FEATURES, typical_widths
-
     noise = noise_level(data)
     size = np.abs(data)
     at = local_maxima(size, max(2.0, settings.min_snr) * noise)
@@ -431,4 +468,4 @@ def _simple_candidates(data: np.ndarray, settings: Settings) -> Candidates:
                       noise=noise, widths=typical_widths(data, at))
 
 
-__all__ = ["ARTINA", "JUDGED", "MR_AI", "SIMPLE", "Session", "Settings", "start"]
+__all__ = ["ARTINA", "DEEP", "JUDGED", "MR_AI", "SIMPLE", "Session", "Settings", "start"]

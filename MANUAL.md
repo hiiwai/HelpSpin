@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.47
+Version 0.9.48
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -852,6 +852,9 @@ minute for a 3D, and can be stopped.
   - *ARTINA*: every maximum is judged by the peak picking network of ARTINA
     (Klukowski, Riek and Güntert, Nat. Commun. 13, 6151 (2022)). For spectra of
     proteins detected on 1H. See below.
+  - *DEEP Picker*: a separate program (Li et al., Nat. Commun. 12, 5229 (2021))
+    for 2D spectra. It also finds overlapped peaks that are only a shoulder on
+    a stronger one. See below.
   - *Everything above the noise*: every maximum, without any judgement.
 
 **ARTINA needs its trained model once.** HelSpin may not include it. The first
@@ -865,6 +868,16 @@ about two minutes for a 3D. It judges the 4000 strongest maxima; the window says
 there were more. **Auto** is a fixed 0.90 here. Because the lists of the two
 methods come from different networks, **Save list…** in one and **Compare…** in
 the other shows where they disagree.
+
+**DEEP Picker has to be installed once.** The first time you choose it, HelSpin
+asks: **Install** fetches its source code from its authors (github.com) and the
+Eigen library (gitlab.com), 16 MB in all, and compiles it on your computer, which
+takes about a minute. This needs a C++ compiler: on a Mac, Apple's command line
+tools (in Terminal: `xcode-select --install`). **Choose file…** takes a
+`deep_picker` program you already have. It is under GPL 3.0 and not part of
+HelSpin. It takes a few seconds per 2D. Its score in HelSpin is its own confidence,
+lowered for peaks close to the noise. Check its weak peaks: it takes more noise
+than MR-Ai.
 
 ![The PP window](docs/img/pp_window.png)
 
@@ -912,6 +925,9 @@ far more of the peaks than a fixed value, but also lets some noise through. Spec
 ARTINA on the same spectra, also scored by a model that had not seen the
 protein: about as good as MR-Ai in 3D (mean average precision 0.78, MR-Ai 0.80)
 and less good in 15N HSQCs (0.93, MR-Ai 0.98).
+
+DEEP Picker on the three 15N HSQCs: 0.96. With Auto it found 93 of the 99 peaks that
+lie close to another one, but also more false peaks than MR-Ai.
 
 ---
 

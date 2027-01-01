@@ -1285,6 +1285,29 @@ below the window.
 - "Keep as checked" stays off with ARTINA: it has none of the 13 measurements
   that training MR-Ai's score needs.
 
+### DEEP Picker (0.9.48)
+
+- **GPL 3.0: nothing of it may enter HelSpin**, neither source nor weights nor
+  program. `infrastructure/deep_picker.py` fetches the source at a fixed commit,
+  compiles 18 of its files with `-O3` (its own CMake file wants the whole suite
+  and an Intel processor), and runs the program on an NMRPipe file. Kept in
+  `data_dir()/programs`. The tests use a stand-in script.
+- **Compiled and run only on Linux** so far, with g++ and with clang (also with
+  Apple's kind of C++ library, libc++). Not yet on a Mac.
+- **Model 2** (lines 4 to 12 points wide) was better than model 1 on all three
+  HSQCs. It gets HelSpin's noise level; `-scale` is Height / noise.
+- **Score**: its confidence alone ranks badly (mean average precision 0.68),
+  because it is nearly as sure of noise. Times h / (h + 15), h = height /
+  noise: 0.957. Half-point 10, 15, 20: the same ranking, mean F1 at the
+  automatic cut 0.83, 0.88, 0.90; 20 lost many peaks when noise was added.
+- **Overlap** (99 expert peaks with another within 0.05 ppm 1H and 0.5 ppm 15N):
+  93 found, MR-Ai 87, both at Auto. MR-Ai's number is flattered, its score was
+  fitted on these spectra. Its candidates contain 98 of them, so a lower Least
+  score finds them as well.
+- **ARTINA's deconvolution network** (same archive site and terms as ARTINA) was
+  run on the peaks MR-Ai picked in the three HSQCs: 24, 12 and 27 peaks added,
+  1, 4 and 3 of them real, F1 worse each time. Not built in.
+
 ### Planned: training on the user's own spectra
 
 Discussed with Hideo on 2027-01-01 and asked to be written down, not built yet.

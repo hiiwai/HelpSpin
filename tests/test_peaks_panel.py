@@ -17,12 +17,13 @@ import helspin.core.settings as settings_module
 from helspin.__main__ import MainWindow
 from helspin.domain.peak_list import PeakListError, from_json
 from helspin.domain.peaks import PeakError
-from helspin.infrastructure import artina_model
-from helspin.services.peak_picking import ARTINA, MR_AI, SIMPLE
+from helspin.infrastructure import artina_model, deep_picker
+from helspin.services.peak_picking import ARTINA, DEEP, MR_AI, SIMPLE
 from helspin.ui.dataset_model import MIME_DATASET
 from helspin.ui.peaks_panel import PeaksPanel, from_slider, to_slider
 
 from .artina_fixtures import made_up_weights, write_keras_file
+from .deep_picker_stand_in import posix, write_stand_in
 from .peak_fixtures import PEAKS, spectrum_2d, write_bruker_2d
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -241,8 +242,8 @@ def _choose(panel, method):
 @pytest.mark.parametrize("how", ["download", "file"])
 def test_artina_asks_for_its_model_once(loaded, models, how, qtbot, monkeypatch):
     asked = []
-    monkeypatch.setattr(loaded, "_ask_for_model", lambda: asked.append(1) or how)
-    monkeypatch.setattr(loaded, "_choose_model_file", lambda: str(models))
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda _method: asked.append(1) or how)
+    monkeypatch.setattr(loaded, "_choose_model_file", lambda _method: str(models))
     monkeypatch.setattr(artina_model, "download", lambda folder, _report:
                         artina_model.install_file(folder, models))
     _choose(loaded, ARTINA)
@@ -259,8 +260,29 @@ def test_artina_asks_for_its_model_once(loaded, models, how, qtbot, monkeypatch)
     assert loaded.session.method == ARTINA and len(asked) == 1
 
 
+@posix
+def test_deep_picker_is_installed_once_and_picks(loaded, tmp_path, qtbot, monkeypatch):
+    asked, source = [], write_stand_in(tmp_path / "mine")
+    monkeypatch.setattr(PeaksPanel, "program_folder",
+                        staticmethod(lambda: tmp_path / "p"))
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda method: asked.append(method) or
+                        "download")
+    monkeypatch.setattr(deep_picker, "install", lambda folder, _report:
+                        deep_picker.install_file(folder, source))
+    _choose(loaded, DEEP)
+    qtbot.waitUntil(lambda: not loaded.busy() and loaded.session.method == DEEP,
+                    timeout=30000)
+    assert loaded.error == "" and "overlapped" in loaded.note.text()
+    assert loaded.model.rowCount() == 2 and loaded.cut.isEnabled()
+    _choose(loaded, MR_AI)
+    _idle(qtbot, loaded)
+    _choose(loaded, DEEP)
+    _idle(qtbot, loaded)
+    assert loaded.session.method == DEEP and asked == [DEEP]
+
+
 def test_without_its_model_artina_is_not_chosen(loaded, models, monkeypatch):
-    monkeypatch.setattr(loaded, "_ask_for_model", lambda: "")
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda _method: "")
     _choose(loaded, ARTINA)
     assert loaded.method.currentData() == MR_AI == loaded.session.method
     assert not loaded.busy() and loaded.model.rowCount() == POSITIVE
@@ -270,7 +292,7 @@ def test_a_failed_download_says_so_and_keeps_the_peaks(loaded, models, qtbot,
                                                        monkeypatch):
     def fail(*_args):
         raise PeakError("nmrtist.org could not be reached (no network)")
-    monkeypatch.setattr(loaded, "_ask_for_model", lambda: "download")
+    monkeypatch.setattr(loaded, "_ask_for_model", lambda _method: "download")
     monkeypatch.setattr(artina_model, "download", fail)
     _choose(loaded, ARTINA)
     _idle(qtbot, loaded)

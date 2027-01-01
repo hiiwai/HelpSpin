@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.48 - 2027-01-01 (test build -- not published until confirmed)
+
+### Added: DEEP Picker as a third peak picking method in the PP window
+
+Asked for: "go head more if possible".
+
+- **Method → DEEP Picker** (Li et al., Nat. Commun. 12, 5229 (2021)) for 2D
+  spectra. It also finds overlapped peaks that show only as a shoulder. Least
+  score, corrections, saving and comparing work as with MR-Ai.
+- **It is a separate program under GPL 3.0 and not part of HelSpin.** The first
+  time, HelSpin offers to fetch its source from its authors and compile it
+  (about a minute, needs a C++ compiler), or to use one you already have.
+- On three 15N HSQCs with expert-edited lists: mean average precision 0.96
+  (MR-Ai 0.98, ARTINA 0.93). It takes more noise than MR-Ai: check weak peaks.
+- ARTINA's deconvolution network was tested too and left out: on the same
+  spectra it added 63 peaks, of which 8 were real.
+
 ## 0.9.47 - 2027-01-01 (test build -- not published until confirmed)
 
 ### Added: ARTINA as a second peak picking method in the PP window
