@@ -36,6 +36,11 @@ class MapLink(QObject):
         self._leader = self._main
         self._follow()
 
+    def copy(self, path: Path) -> None:
+        """Make the other canvas show it as the main one does now, once."""
+        self.join(path)
+        self._path = None
+
     def busy(self) -> bool:
         return self._timer.isActive()
 

@@ -3,15 +3,32 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 
-from helspin.domain.peak_list import PeakListError
+from helspin.__main__ import MainWindow
+from helspin.core.settings import load_follow_main_zoom
+from helspin.domain.peak_list import (
+    Peak,
+    PeakList,
+    PeakListError,
+    Point,
+    belongs,
+    from_json,
+    from_xeasy,
+    to_csv,
+    to_json,
+    to_topspin,
+    to_xeasy,
+)
 from helspin.infrastructure.peak_spectrum import axes_of_2d, read_peak_spectrum
 from helspin.services.peak_picking import MR_AI, SIMPLE
 
-from .peak_fixtures import spectrum_2d, write_bruker_2d
+from .peak_fixtures import PEAKS, spectrum_2d, write_bruker_2d
 from .test_peaks_panel import (  # noqa: F401 (fixtures)
     POSITIVE,
     _at,
@@ -94,7 +111,7 @@ def test_saved_lists_lie_on_their_peaks(both, tmp_path):
     assert not lists.btn_remove.isEnabled()                  # it is open in PP
     lists.view.item(1).setSelected(True)
     lists.btn_remove.click()
-    assert _rows(both) == [f"MR-Ai ({POSITIVE}, open in PP)", f"mine ({POSITIVE})"]
+    assert _rows(both) == [f"MR-Ai ({POSITIVE}, open in PP)", f"mine ({POSITIVE}, saved)"]
 
 
 def test_lists_that_do_not_fit_say_why(window, expno, second, qtbot, tmp_path,
@@ -139,27 +156,41 @@ def test_peaks_are_changed_only_in_pp(both, qtbot):
     assert any(t.startswith("dp: delete peak") for t in texts)
 
 
-def test_pp_can_go_its_own_way_and_come_back(both, second, qtbot):
-    pp, plot = both._peaks_panel, both._canvas
-    pp.follow.setChecked(False)
-    before = plot.map_view()
-    pp.plot.set_map_view((8.6, 7.9), (120.0, 116.0))
+def test_pp_zooms_on_its_own_from_the_start(window, expno, second, qtbot):
+    """"is PP panel zoom and canvas zoom is decoupled or still synch"."""
+    _plot(window, qtbot, expno)
+    plot = window._canvas
+    plot.set_map_view((9.0, 7.5), (125.0, 110.0))
+    plot.set_contour_levels(0, 9)
+    window._show_peaks()
+    pp = window._peaks_panel
+    _settle(qtbot, window)
+    assert not pp.follow.isChecked()
+    assert pp.plot.map_view() == plot.map_view()               # the same to begin with
+    assert pp.plot.traces[0].contour_levels == 9
+    mine = (8.6, 7.9), (120.0, 116.0)
+    pp.plot.set_map_view(*mine)
     pp.plot.set_contour_levels(0, 5)
     pp.range_bar.set_zoom_toggle(True)
-    _settle(qtbot, both)
-    assert plot.map_view() == before and plot.traces[0].contour_levels != 5
-    assert not plot.zoom_mode()
-    _plot(both, qtbot, second)
-    both._spectrum_list.selectionChanged.emit(1)
-    _settle(qtbot, both)
-    assert pp.path != second and pp.plot.map_view() == ((8.6, 7.9), (120.0, 116.0))
-    pp.close()
-    both._show_peaks()
-    assert pp.path != second and pp.plot.map_view() == ((8.6, 7.9), (120.0, 116.0))
-    pp.follow.setChecked(True)
-    _settle(qtbot, both)
+    plot.set_map_view((10.0, 7.0), (130.0, 108.0))
+    _settle(qtbot, window)
+    assert pp.plot.map_view() == mine and not plot.zoom_mode()
+    assert plot.map_view() == ((10.0, 7.0), (130.0, 108.0))
+    assert plot.traces[0].contour_levels == 9
+    _plot(window, qtbot, second)                               # the spectrum follows
+    window._spectrum_list.selectionChanged.emit(1)
+    _settle(qtbot, window)
     assert pp.path == second and pp.plot.map_view() == plot.map_view()
-    assert not pp.plot.zoom_mode()
+    window._spectrum_list.selectionChanged.emit(0)
+    _settle(qtbot, window)
+    assert pp.plot.map_view() == mine and pp.plot.traces[0].contour_levels == 5
+    pp.btn_pick.click()                                        # read again
+    _settle(qtbot, window)
+    assert pp.plot.map_view() == mine
+    pp.follow.setChecked(True)
+    _settle(qtbot, window)
+    assert pp.plot.map_view() == plot.map_view() and not pp.plot.zoom_mode()
+    assert load_follow_main_zoom()                             # for the next start
 
 
 def test_doubtful_places_are_grey_in_pp_only_and_can_be_added(both):
@@ -190,3 +221,182 @@ def test_compare_moves_to_the_plot(both):
     assert both._peaks_panel.btn_compare.isHidden()
     both._canvas.clear()
     assert not both._peaks_panel.btn_compare.isHidden()
+
+
+# -- saved lists that come back by themselves --------------------------------
+
+
+@pytest.mark.parametrize("stem, stated, yes", [
+    ("GB1_50_30", "", True), ("GB1_50_30_2", "", True), ("GB1_50_30 checked", "", True),
+    ("GB1_50_301", "", False), ("GB1_50_3", "", False), ("GB1_50_31_2", "", False),
+    ("01_GB1_50_30", "", True), ("02_GB1_50_31", "", False),
+    ("30", "", True), ("notes", "", False),
+    ("anything", "GB1_50/30", True),
+    ("GB1_50_30", "GB1_50/31", False),                     # the file knows better
+    ("anything", "Z:\\data\\GB1_50\\30", True),            # from another computer
+    ("anything", "/data/GB1_50/30/pdata/2", False),
+    ("GB1_50_30", "old name/30", True)])                   # the folder was renamed
+def test_whose_list_a_file_is(stem, stated, yes):
+    assert belongs(stem, stated, Path("/Volumes/x/GB1_50/30")) is yes
+
+
+def _found(window, qtbot):
+    qtbot.waitUntil(lambda: not window._peak_lists.searching(), timeout=10000)
+    qtbot.wait(20)
+
+
+@pytest.fixture
+def sample(tmp_path):
+    """Two experiments, with lists saved as PP names them."""
+    folder = tmp_path / "GB1_50"
+    for number in ("3", "30"):
+        write_bruker_2d(folder / number, spectrum_2d())
+    axes = read_peak_spectrum(folder / "30").axes
+    text = "# Number of dimensions 2\n#INAME 1 HN\n#INAME 2 N\n" + "".join(
+        f"{i} {h:.3f} {n:.3f} 1 U 1.0 0 e 0 0 0\n"
+        for i, (n, h, _) in enumerate(PEAKS, 1))
+    for age, name in enumerate(("GB1_50_30_2", "GB1_50_30", "GB1_50_3", "other")):
+        (folder / f"{name}.peaks").write_text(text)
+        os.utime(folder / f"{name}.peaks", (1e9 - age, 1e9 - age))
+    (folder / "._GB1_50_30.peaks").write_bytes(b"\0\5\x16\7")
+    (folder / "GB1_50_30.json").write_text('{"made by": "another program"}')
+    assert len(axes) == 2
+    return folder
+
+
+def _start_again(window, qtbot, path):
+    """A new HelSpin, with this spectrum plotted."""
+    window.close()
+    new = MainWindow()
+    qtbot.addWidget(new)
+    _plot(new, qtbot, path)
+    _found(new, qtbot)
+    return new
+
+
+def _ticks(window):
+    return {x.name: x.visible for x in window._peak_lists._rows}
+
+
+def test_saved_lists_come_with_their_spectrum(window, sample, qtbot):
+    _plot(window, qtbot, sample / "30")
+    _found(window, qtbot)
+    n = len(PEAKS)
+    assert _rows(window) == [f"GB1_50_30_2 ({n}, saved)", f"GB1_50_30 ({n}, saved)"]
+    assert _ticks(window) == {"GB1_50_30_2": True, "GB1_50_30": False}    # the newest
+    _plot(window, qtbot, sample / "3")
+    _found(window, qtbot)
+    assert _rows(window)[2] == f"GB1_50_3 ({n}, saved)" and len(_rows(window)) == 3
+    assert len(_crosses(window)) == 2
+
+
+def test_choices_are_there_after_a_restart(window, sample, qtbot, tmp_path):
+    _plot(window, qtbot, sample / "30")
+    _found(window, qtbot)
+    lists = window._peak_lists
+    far = tmp_path / "elsewhere" / "published.peaks"
+    far.parent.mkdir()
+    far.write_text((sample / "other.peaks").read_text())
+    lists.add_file(far)
+    _tick(window, 0, False)
+    lists.set_colour(lists._rows[2], "#123456")
+    lists.view.item(1).setSelected(True)
+    lists.btn_remove.click()
+    again = _start_again(window, qtbot, sample / "30")
+    assert _ticks(again) == {"GB1_50_30_2": False, "published": True}
+    assert _crosses(again)[0].get_color() == "#123456"
+    again._peak_lists.add_file(sample / "GB1_50_30.peaks")       # taken back
+    far.unlink()
+    last = _start_again(again, qtbot, sample / "30")
+    assert _ticks(last) == {"GB1_50_30_2": False, "GB1_50_30": True}
+    last.close()
+
+
+def test_a_list_saved_in_pp_is_offered_at_once(both, qtbot, tmp_path):
+    pp = both._peaks_panel
+    file = pp.save_list(tmp_path / "my peaks.peaks")
+    _found(both, qtbot)
+    assert _rows(both)[1] == f"my peaks ({POSITIVE}, saved)"
+    assert _ticks(both) == {"MR-Ai": True, "my peaks": False}
+    assert "# Picked from sample/7" in file.read_text()
+    pp.remove(1)
+    pp.save_list(file)                                           # saved again
+    _found(both, qtbot)
+    assert _rows(both)[1] == f"my peaks ({POSITIVE - 1}, saved)"
+
+
+# -- a titration: numbered lists with their concentrations -------------------
+
+
+@pytest.mark.parametrize("point", [
+    Point(1, 0.0, 50.0, 298.15), Point(12, 1250.5), Point(3, None, None, 310.0),
+    Point(4)])
+def test_the_point_is_in_the_header_and_comes_back(point):
+    made = PeakList(("15N", "1H"), [Peak(1, (120.0, 8.0), 5.0)], point=point)
+    text = to_xeasy(made)
+    # comments only: other programs skip them
+    assert all(x.startswith("#") for x in text.splitlines()[:-1])
+    limits = [(135.0, 103.0), (11.0, 6.0)]
+    assert from_xeasy(text, ("15N", "1H"), limits).point == point
+    assert from_json(to_json(made)).point == point
+    assert point.header() in to_topspin(made)
+    assert "ligand (uM)" in to_csv(made)
+
+
+def _save_point(window, folder, qtbot, **typed):
+    """Save list..., as the dialog suggests it, with these values typed."""
+    pp = window._peaks_panel
+    ask = pp.save_dialog()
+    ask.series.setChecked(True)
+    for name, text in typed.items():
+        getattr(ask, name).setText(text)
+    pp.session.point = ask.point()
+    pp.save_list(folder / ask.name())
+    _found(window, qtbot)
+    return ask
+
+
+def test_a_titration_is_saved_point_by_point(window, sample, qtbot):
+    for old in sample.glob("*.peaks"):
+        old.unlink()
+    acqus = sample / "30" / "acqus"
+    acqus.write_text(acqus.read_text().replace("##END", "##$TE= 298.1\n##END"))
+    for number in ("3", "30"):
+        _plot(window, qtbot, sample / number)
+    window._spectrum_list.selectionChanged.emit(0)
+    window._show_peaks()
+    pp = window._peaks_panel
+    _settle(qtbot, window)
+    ask = pp.save_dialog()
+    assert not ask.series.isChecked() and ask.point() is None      # a list on its own
+    assert ask.name() == "GB1_50_3.peaks"
+    ask = _save_point(window, sample, qtbot, ligand="0", protein="50")
+    assert ask.name() == "01_GB1_50_3.peaks"
+    window._spectrum_list.selectionChanged.emit(1)
+    _settle(qtbot, window)
+    ask = pp.save_dialog()                          # the next number, protein carried on
+    assert ask.series.isChecked() and ask.point() == Point(2, None, 50.0, 298.1)
+    _save_point(window, sample, qtbot, ligand="12,5")
+    assert "# Point 2; ligand 12.5 uM; protein 50 uM; temperature 298.1 K" in (
+        sample / "02_GB1_50_30.peaks").read_text()
+    assert pp.save_dialog().point().number == 2                    # saved again: the same
+    again = _start_again(window, qtbot, sample / "30")
+    _plot(again, qtbot, sample / "3")
+    _found(again, qtbot)
+    assert _rows(again) == [f"01, 0 \u00b5M ({POSITIVE}, saved)",
+                            f"02, 12.5 \u00b5M ({POSITIVE}, saved)"]
+    again._show_peaks()
+    _settle(qtbot, again)
+    ask = again._peaks_panel.save_dialog()
+    own = {"3": Point(1, 0.0, 50.0), "30": Point(2, 12.5, 50.0, 298.1)}
+    assert ask.point() == own[again._peaks_panel.path.name]
+    again.close()
+
+
+def test_the_save_dialog_takes_only_numbers(both):
+    ask = both._peaks_panel.save_dialog()
+    ask.series.setChecked(True)
+    save = ask.buttons.button(ask.buttons.StandardButton.Save)
+    for text, good in (("abc", False), ("-1", False), ("1e-1", True), ("", True)):
+        ask.ligand.setText(text)
+        assert save.isEnabled() is good

@@ -16,8 +16,11 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, astuple, dataclass, field
+from pathlib import PureWindowsPath
 from xml.sax.saxutils import escape, quoteattr
+
+from .paths import dataset_name, split_procno
 
 AUTO, HAND = "auto", "hand"
 
@@ -36,6 +39,48 @@ class Peak:
     label: str = ""
 
 
+@dataclass(frozen=True)
+class Point:
+    """Where a list stands in a titration or a temperature series; what is not
+    known is None."""
+
+    number: int
+    ligand: float | None = None               # micromolar
+    protein: float | None = None              # micromolar
+    kelvin: float | None = None
+
+    def header(self) -> str:
+        """For comment lines; ``from_header`` reads it back."""
+        parts = [f"Point {self.number}"]
+        for name, value, unit in (("ligand", self.ligand, "uM"),
+                                  ("protein", self.protein, "uM"),
+                                  ("temperature", self.kelvin, "K")):
+            if value is not None:
+                parts.append(f"{name} {value:.10g} {unit}")
+        return "; ".join(parts)
+
+    @classmethod
+    def from_header(cls, text: str) -> Point | None:
+        number = re.match(r"Point (\d+)\s*(?:;|$)", text)
+        if not number:
+            return None
+
+        def value(name: str, unit: str) -> float | None:
+            hit = re.search(rf";\s*{name} ([0-9.eE+-]+) {unit}\b", text)
+            try:
+                return float(hit[1]) if hit else None
+            except ValueError:
+                return None
+        return cls(int(number[1]), value("ligand", "uM"), value("protein", "uM"),
+                   value("temperature", "K"))
+
+    def title(self) -> str:
+        """"01, 50 \u00b5M"; the temperature where there is no ligand."""
+        value = (f", {self.ligand:g} \u00b5M" if self.ligand is not None
+                 else f", {self.kelvin:g} K" if self.kelvin is not None else "")
+        return f"{self.number:02d}{value}"
+
+
 @dataclass
 class PeakList:
     nuclei: tuple[str, ...]                   # ("15N", "1H"), direct last
@@ -44,6 +89,7 @@ class PeakList:
     spectrum: str = ""                        # where it was picked
     pulse_program: str = ""                   # Bruker PULPROG: the kind of spectrum
     mhz: tuple[float, ...] = ()               # of each nucleus
+    point: Point | None = None                # in a series of spectra
 
     @property
     def ndim(self) -> int:
@@ -66,6 +112,36 @@ class PeakList:
             -p.score if math.isfinite(p.score) else -2.0, -abs(p.height)))
 
 
+# -- whose list a file is ---------------------------------------------------
+
+
+def file_stem(name: str) -> str:
+    """What a list of the spectrum "sample/30" is called unless renamed."""
+    return re.sub(r'[<>:"/\\|?*\s]+', "_", name).strip("._")
+
+
+def belongs(stem: str, stated: str, spectrum) -> bool:
+    """Is a list in the sample's folder one of this spectrum?
+
+    By what the file says it was picked from, else by its name: "sample_30",
+    "sample_30_2" and "sample_30 checked" are experiment 30's, "sample_301" is
+    not. ``stated`` may be a path of another computer.
+    """
+    name = dataset_name(spectrum)
+    if stated:
+        said = dataset_name(PureWindowsPath(stated).as_posix())
+        if said == name:
+            return True
+        if said.split("/")[0] == name.split("/")[0]:
+            return False                       # another experiment of this sample
+    expno, procno = split_procno(spectrum)
+    if procno == 1 and stem == expno.name:
+        return True
+    start = file_stem(name)
+    return any(s.startswith(start) and not s[len(start):len(start) + 1].isalnum()
+               for s in (stem, re.sub(r"^\d{2,3}_", "", stem)))     # 01_sample_30
+
+
 # -- HelSpin's own format: everything, losslessly --------------------------
 
 
@@ -85,6 +161,8 @@ def from_json(text: str) -> PeakList:
         found = PeakList(tuple(data["nuclei"]), [], float(data["noise"]),
                          str(data["spectrum"]), str(data.get("pulse_program", "")),
                          tuple(map(float, data.get("mhz", ()))))
+        if data.get("point"):
+            found.point = Point(**data["point"])
         for p in data["peaks"]:
             score = math.nan if p["score"] is None else float(p["score"])
             found.peaks.append(Peak(int(p["ident"]), tuple(map(float, p["ppm"])),
@@ -120,6 +198,10 @@ def to_xeasy(peaks: PeakList) -> str:
     lines += [f"#INAME {i + 1} {names[d]}" for i, d in enumerate(order)]
     if peaks.pulse_program:
         lines.append(f"# {peaks.experiment()}")
+    if peaks.spectrum:
+        lines.append(f"# Picked from {dataset_name(peaks.spectrum)}")
+    if peaks.point is not None:
+        lines.append(f"# {peaks.point.header()}")
     for p in peaks.peaks:
         shifts = " ".join(f"{p.ppm[d]:7.3f}" for d in order)
         zeros = " ".join(["0"] * peaks.ndim)
@@ -141,7 +223,8 @@ def from_xeasy(text: str, nuclei: Sequence[str],
     n = len(nuclei)
     rows: list[tuple[int, list[float], float, str]] = []
     names: dict[int, str] = {}
-    program = ""
+    program = spectrum = ""
+    point: Point | None = None
     for line in text.splitlines():
         header = re.match(r"#\s*INAME\s+(\d+)\s+(\S+)", line)
         if header:
@@ -150,6 +233,11 @@ def from_xeasy(text: str, nuclei: Sequence[str],
         kind = re.match(r"#\s*PULPROG\s+(\S+)", line)
         if kind:
             program = kind[1]
+        picked = re.match(r"#\s*Picked from\s+(\S.*?)\s*$", line)
+        if picked:
+            spectrum = picked[1]
+        if line.startswith("# Point "):
+            point = Point.from_header(line[2:].strip())
         dims = re.match(r"#\s*Number of dimensions\s+(\d+)", line)
         if dims and int(dims[1]) != n:
             raise PeakListError(f"a {dims[1]}D peak list cannot be used on a {n}D")
@@ -182,7 +270,8 @@ def from_xeasy(text: str, nuclei: Sequence[str],
         return named, inside
 
     best = max(permutations(range(n)), key=fitness)
-    found = PeakList(tuple(nuclei), pulse_program=program)
+    found = PeakList(tuple(nuclei), spectrum=spectrum, pulse_program=program,
+                     point=point)
     used: set[int] = set()
     for ident, shifts, height, comment in rows:
         if ident in used:
@@ -212,23 +301,29 @@ def to_csv(peaks: PeakList) -> str:
     top = peaks.ndim
     writer.writerow(["peak", *[f"F{i + 1} {n} (ppm)" for i, n in enumerate(peaks.nuclei)],
                      "height", "height / noise", "score", "origin", "label",
-                     "pulse program", "MHz"])
+                     "pulse program", "MHz",
+                     *(["point", "ligand (uM)", "protein (uM)", "temperature (K)"]
+                       if peaks.point else [])])
+    at = ["" if x is None else x for x in astuple(peaks.point)] if peaks.point else []
     for p in peaks.peaks:
         score = f"{p.score:.3f}" if math.isfinite(p.score) else ""
         snr = f"{abs(p.height) / peaks.noise:.1f}" if peaks.noise > 0 else ""
         writer.writerow([p.ident, *[f"{p.ppm[d]:.4f}" for d in range(top)],
                          f"{p.height:.6g}", snr, score, p.origin, p.label,
-                         peaks.pulse_program, " ".join(f"{f:.3f}" for f in peaks.mhz)])
+                         peaks.pulse_program, " ".join(f"{f:.3f}" for f in peaks.mhz),
+                         *at])
     return out.getvalue()
 
 
 def to_topspin(peaks: PeakList) -> str:
     """peaklist.xml, which TopSpin reads from a procno folder."""
     n = peaks.ndim
+    details = "; ".join(filter(None, (
+        peaks.experiment(), peaks.point.header() if peaks.point else "")))
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<PeakList>", f"  <PeakList{n}D>",
              f'    <PeakList{n}DHeader creator="HelSpin" '
              f"source={quoteattr(peaks.spectrum)}>",
-             f"      <PeakPickDetails>{escape(peaks.experiment())}</PeakPickDetails>",
+             f"      <PeakPickDetails>{escape(details)}</PeakPickDetails>",
              f"    </PeakList{n}DHeader>"]
     for p in peaks.peaks:
         at = " ".join(f'F{i + 1}="{x:.5f}"' for i, x in enumerate(p.ppm))

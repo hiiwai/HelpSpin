@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -64,12 +63,14 @@ from ..domain.peak_list import (
     WRITERS,
     PeakList,
     PeakListError,
+    Point,
+    file_stem,
     match,
 )
 from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
 from ..infrastructure import artina_model, deep_picker
-from ..infrastructure.peak_files import READABLE, read_peak_list
+from ..infrastructure.peak_files import READABLE, read_peak_list, series_in
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
 from ..services.peak_picking import (
@@ -84,6 +85,7 @@ from ..services.peak_picking import (
 )
 from .adjustment_bar import AdjustmentBar
 from .dataset_model import MIME_DATASET
+from .save_list import SaveListDialog
 from .spectrum_canvas import PeakMarks, SpectrumCanvas, Trace
 from .tract_panel import _dspin
 
@@ -267,6 +269,7 @@ class PeaksPanel(QWidget):
     """One spectrum: read, pick, correct, save the list."""
 
     spectrumChosen = Signal(object)     # path picked in the list, for the main window
+    saved = Signal(object)              # the file the list was written to
     marksChanged = Signal()             # peaks, selection or labels shown changed
     hidden = Signal()
     mapShown = Signal(object)           # path: a map was put on the plot here
@@ -281,12 +284,14 @@ class PeaksPanel(QWidget):
         self._pool.setMaxThreadCount(2)
         self._path: Path | None = None
         self._last_dir: Path | None = None
+        self._last_point: Point | None = None      # of the series being saved
         self.spectrum: PeakSpectrum | None = None
         self.session: Session | None = None
         self.compared: PeakList | None = None
         self._noise = math.nan
         self._kept: dict[Path, _Opened] = {}       # oldest first
         self._plotted: dict[Path, str] = {}
+        self._views: dict[Path, tuple | None] = {}     # range and contours here
         self._nuclei: tuple = ()
         self._job: _Job | None = None              # reading or picking
         self._closing = False
@@ -312,11 +317,11 @@ class PeaksPanel(QWidget):
             "The spectrum shown here: the 2D spectra on the plot and those opened in\n"
             "this window. Corrections are kept when you switch.")
         self.which.activated.connect(self._which_chosen)
-        self.follow = QCheckBox("Follow main")
-        self.follow.setChecked(True)
+        self.follow = QCheckBox("Follow main zoom")
         self.follow.setToolTip(
-            "On: the same spectrum, zoom and contours here and in the main window.\n"
-            "Off: this window keeps its own, for example zoomed in on one peak.")
+            "On: zoom and contours are the same here and in the main window.\n"
+            "Off: each keeps its own, for example here zoomed in on one peak.\n"
+            "The spectrum is the one selected in Loaded spectra either way.")
 
         self.method = QComboBox()
         self.method.addItem("MR-Ai (recommended)", MR_AI)
@@ -435,8 +440,8 @@ class PeaksPanel(QWidget):
         top.addWidget(QLabel("Spectrum"))
         top.addWidget(self.which, 1)
         top.addWidget(self.btn_open)
-        top.addWidget(self.follow)
         side.addLayout(top)
+        side.addWidget(self.follow)
         side.addWidget(pick)
         side.addWidget(self.table, 1)
         side.addLayout(edit)
@@ -594,6 +599,8 @@ class PeaksPanel(QWidget):
         """Show a spectrum: as it was left if it was open before, else read and
         pick it. ``again`` reads it from the disk in any case."""
         path = Path(path)
+        if self._path is not None:
+            self._views[self._path] = self.plot.map_state(self._path)
         self._keep_current()
         self._stop_jobs()
         if again:
@@ -883,6 +890,9 @@ class PeaksPanel(QWidget):
                 matrix=self.spectrum.data, ppm_f1=indirect.ppm(np.arange(indirect.size)),
                 ppm_f2=direct.ppm(np.arange(direct.size))))
             self.mapShown.emit(path)
+            before = self._views.get(path)
+            if before is not None and not self.follow.isChecked():
+                self.plot.take_map_state(path, before)       # as it was left here
             self.pages.setCurrentIndex(1)
         else:
             size = " \u00d7 ".join(map(str, self.spectrum.data.shape))
@@ -1191,7 +1201,7 @@ class PeaksPanel(QWidget):
 
     def _stem(self) -> str:
         name = self.spectrum.name if self.spectrum is not None else "peaks"
-        return re.sub(r'[<>:"/\\|?*\s]+', "_", name).strip("._") or "peaks"
+        return file_stem(name) or "peaks"
 
     def save_list(self, path, kind: str | None = None) -> Path:
         """Write the shown peaks; the format follows the suffix, or ``kind``."""
@@ -1209,15 +1219,31 @@ class PeaksPanel(QWidget):
             raise PeakListError(f"could not write {path}: {exc}") from exc
         self.session.unsaved = False
         self._last_dir = path.parent
+        self._last_point = self.session.point or self._last_point
+        self.saved.emit(path)
         return path
 
+    def save_dialog(self) -> SaveListDialog:
+        """With this spectrum's point, or the next one of the series."""
+        own, last = (series_in(self._last_dir, self._path) if self._last_dir
+                     else (None, None))
+        own = self.session.point or own
+        if self._last_point and (not last or self._last_point.number > last.number):
+            last = self._last_point             # saved in another sample's folder
+        suggested = own or Point(last.number + 1 if last else 1, None,
+                                 last.protein if last else None, self.spectrum.kelvin)
+        return SaveListDialog(self._stem(), suggested, bool(own or last), self)
+
     def _save_list(self) -> None:                                 # pragma: no cover
+        ask = self.save_dialog()
+        if not ask.exec():
+            return
         name, kind = QFileDialog.getSaveFileName(
             self, "Save peak list",
-            str((self._last_dir or Path.home()) / (self._stem() + ".peaks")),
-            ";;".join(WRITERS))
+            str((self._last_dir or Path.home()) / ask.name()), ";;".join(WRITERS))
         if not name:
             return
+        self.session.point = ask.point()
         path = Path(name)
         wanted = WRITERS[kind][0] if kind in WRITERS else ".peaks"
         if path.suffix.lower() != wanted and path.suffix.lower() == ".peaks":
@@ -1234,13 +1260,16 @@ class PeaksPanel(QWidget):
             QMessageBox.warning(self, "Peaks", str(exc))
             return
         self.note.setVisible(True)
-        self.note.setText(f"Saved {written}")
+        self.note.setText(f"Saved {written}" + (
+            ". Sparky lists have no place for number, concentrations and temperature."
+            if self.session.point and written.suffix == ".list" else ""))
 
     def compare(self, path) -> None:
         """Show another list of this spectrum beside the picked peaks."""
         if self.spectrum is None:
             raise PeakListError("open the spectrum first")
         self.compared = read_peak_list(path, self.spectrum.axes)
+        self.compared.spectrum = Path(path).name
         self._draw_peaks()
         self._sync()
 

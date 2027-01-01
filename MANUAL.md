@@ -889,9 +889,10 @@ than MR-Ai.
 The map is HelSpin's own plot and is used the same way: the wheel changes the
 contour height; with **X zoom** or **Y zoom** on, the wheel zooms and a box can
 be dragged; **Full** shows everything. When the spectrum is also on the main
-plot, the spectrum, range, contours and colours are kept the same in both,
-whichever you change. Untick **Follow main** to let this window go its own way,
-for example zoomed in on one peak while the main window shows everything.
+plot, this window always shows the one selected in Loaded spectra, and starts
+with the same range and contours. From there each window has its own: zoom in on
+one peak here while the main window shows everything. Tick **Follow main zoom**
+to keep range and contours the same in both; HelSpin remembers the choice.
 
 Found peaks are red **+**, peaks added or moved by hand red **×**, and selected
 ones have an orange ring. Grey **+** are doubtful places that just missed the
@@ -915,7 +916,21 @@ A 3D is listed in the table and not drawn.
 **Save list…** writes the peaks shown, for CYANA / XEASY (`.peaks`), Sparky
 (`.list`), TopSpin (`.xml`), as a table (`.csv`) or as HelSpin's own file
 (`.json`). The Bruker pulse program, nuclei and field are written too, except in
-Sparky lists, which have no place for them. Peaks are unassigned; a typed label is written as a comment or an
+Sparky lists, which have no place for them.
+
+For a **titration or temperature series**, tick **Point of a titration or
+temperature series** when you save. HelSpin suggests the next number (01, 02, 03 …);
+ligand, protein and temperature are written in the list. The
+temperature comes from the spectrum (TE). Every field can stay empty. The number
+is put in front of the file name, `02_sample_31.peaks`, and a `.peaks` list
+begins with comment lines:
+
+```
+# Picked from sample/31
+# Point 2; ligand 50 uM; protein 100 uM; temperature 298 K
+```
+
+Peaks are unassigned; a typed label is written as a comment or an
 annotation. To compare lists, use Peak lists in the main window. For a 3D, or a
 spectrum that is not on the main plot, **Compare…** here counts what agrees with
 another `.peaks` or `.json` list, and shows it on a 2D as green squares.
@@ -930,8 +945,15 @@ With a 2D on the plot, **Peak lists** appears below Loaded spectra.
 - **Each method you pick with in PP has its own row.** The one open in PP follows
   your corrections; the others stay as they were. So pick with MR-Ai, then
   choose ARTINA or DEEP Picker in PP, and both are on the plot.
-- **Add…** shows a saved list (`.peaks` or HelSpin `.json`) on the spectrum
-  selected in Loaded spectra.
+- **Saved lists appear by themselves** (`.peaks` and HelSpin `.json`) when they lie
+  in the sample's folder or the experiment's and belong to a spectrum on the plot. HelSpin goes by what
+  the list says it was picked from, else by the experiment number in its name:
+  `GB1_30.peaks` belongs to experiment 30. The newest is ticked if the spectrum
+  shows no other list. **Refresh All** looks again.
+- **Lists of a series** are named by number and concentration, `01, 50 µM`, and
+  stand in the order of their numbers. Point at one to see its whole header.
+- **Add…** shows a saved list from anywhere else on the spectrum selected in
+  Loaded spectra.
 - The tick switches a list on and off. Each has its own colour and mark;
   **Colour** changes the colour. With more than one list, the plot has a key
   (hidden with **Labels**), also in saved and copied images.
@@ -941,8 +963,9 @@ With a 2D on the plot, **Peak lists** appears below Loaded spectra.
 - With several spectra on the plot, each list stays on its own spectrum. Take a
   spectrum off and its lists go with it; they return when it is plotted again.
 
-Peaks cannot be changed on this plot. Lists are not saved with a session yet:
-save them in PP with **Save list…** and add them again.
+Peaks cannot be changed on this plot. HelSpin remembers added lists, ticks, colours
+and lists you removed for the next start. Peaks that were never saved are gone
+when HelSpin closes: use **Save list…** in PP.
 
 **Keep as checked** copies the spectrum and its peaks into HelSpin's own folder
 once you have corrected them, with the pulse program, nuclei and field, as training material for later versions. The

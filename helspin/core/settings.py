@@ -270,6 +270,18 @@ DEFAULT_RECENT_RANGES: list[tuple[float, float]] = [
 ]
 
 
+_FOLLOW_KEY = "peaks_follow_main_zoom"
+
+
+def load_follow_main_zoom() -> bool:
+    """PP's "Follow main zoom": off until the user ticks it."""
+    return str(_settings().value(_FOLLOW_KEY, "false")).lower() == "true"
+
+
+def save_follow_main_zoom(on: bool) -> None:
+    _settings().setValue(_FOLLOW_KEY, "true" if on else "false")
+
+
 def load_recent_ranges() -> list[tuple[float, float]]:
     """Recent ppm ranges, most recent first.
 

@@ -55,9 +55,11 @@ from . import CONTACT_EMAIL, VERSION_TEXT, __version__
 from .core.settings import (
     load_data_roots,
     load_display_prefs,
+    load_follow_main_zoom,
     load_slot_styles,
     save_data_roots,
     save_display_prefs,
+    save_follow_main_zoom,
     save_slot_styles,
 )
 from .domain.ports import DataRoot
@@ -675,8 +677,6 @@ class MainWindow(QMainWindow):
         if panel is None or not panel.isVisible():
             return
         panel.set_plotted(self._plotted_2d())
-        if not panel.follow.isChecked():
-            return
         selected = self._selected_2d()
         # only when the selection moves: redraws must not pull the window away
         # from a 3D that was opened in it
@@ -693,11 +693,14 @@ class MainWindow(QMainWindow):
     def _on_peaks_map_shown(self, path) -> None:
         """A plotted spectrum is drawn in PP from the plot's own copy of it."""
         index = self._plot_index(path)
-        if index is None or not self._peaks_panel.follow.isChecked():
+        if index is None:
             self._peaks_link.join(None)
             return
         self._peaks_panel.plot.show_only(replace(self._canvas.traces[index]))
-        self._peaks_link.join(path)
+        if self._peaks_panel.follow.isChecked():
+            self._peaks_link.join(path)
+        else:
+            self._peaks_link.copy(path)               # the same to begin with
 
     def _plot_index(self, path):
         for index, trace in enumerate(self._canvas.traces):
@@ -719,6 +722,7 @@ class MainWindow(QMainWindow):
 
         self._peak_lists = PeakListsPanel()
         self._peak_lists.target = self._peak_list_target
+        self._peak_lists.shape_of = self._shape_of_2d
         self._peak_lists.changed.connect(self._draw_peak_lists)
         self._spectrum_list.add_below_list(self._peak_lists)
         self._sync_peak_lists()
@@ -736,8 +740,15 @@ class MainWindow(QMainWindow):
                 raise PeakListError("Select the spectrum it belongs to in Loaded "
                                     "spectra first.")
             path = plotted[0]
-        return path, axes_of_2d(path, self._canvas.traces[
-            self._plot_index(path)].matrix.shape)
+        return path, axes_of_2d(path, self._shape_of_2d(path))
+
+    def _shape_of_2d(self, path):
+        index = self._plot_index(path)
+        return None if index is None else self._canvas.traces[index].matrix.shape
+
+    def _on_peak_list_saved(self, file) -> None:
+        if self._peak_lists is not None:
+            self._peak_lists.on_saved(self._peaks_panel.path, file)
 
     def _sync_peak_lists(self, *_args) -> None:
         if self._peak_lists is not None:
@@ -775,23 +786,21 @@ class MainWindow(QMainWindow):
                                     tuple(map(float, session.scale))))
 
     def _on_follow_main(self, on: bool) -> None:
-        """PP's switch: go along with this window again, or stay as it is."""
+        """PP's switch: zoom and contours as in this window, or its own."""
+        save_follow_main_zoom(on)
         if not on:
             self._peaks_link.join(None)
             return
         panel = self._peaks_panel
         panel.range_bar.set_zoom_toggle(self._canvas.zoom_mode())
         panel.range_bar.set_y_zoom_toggle(self._canvas.y_zoom_mode())
-        self._peaks_followed = selected = self._selected_2d()
-        if selected is not None and not panel.shows(selected):
-            panel.load(selected)
-        elif panel.path in self._plotted_2d():
+        if panel.path in self._plotted_2d():
             self._peaks_link.join(panel.path)
 
     def _on_peaks_spectrum_chosen(self, path) -> None:
         """Chosen in the PP window: select it in Loaded spectra too."""
         index = self._plot_index(path)
-        if index is not None and self._peaks_panel.follow.isChecked():
+        if index is not None:
             self._peaks_followed = path
             self._canvas.select_trace(index)
             self._sync_spectrum_list()
@@ -818,7 +827,9 @@ class MainWindow(QMainWindow):
             panel.hidden.connect(lambda: canvas.set_peak_target(None))
             self._peaks_link = MapLink(canvas, panel.plot, self)
             panel.mapShown.connect(self._on_peaks_map_shown)
+            panel.follow.setChecked(load_follow_main_zoom())
             panel.follow.toggled.connect(self._on_follow_main)
+            panel.saved.connect(self._on_peak_list_saved)
 
             def along(act):
                 return lambda on: act(on) if panel.follow.isChecked() else None
@@ -842,9 +853,8 @@ class MainWindow(QMainWindow):
         self._peaks_followed = self._selected_2d()
         if self.EDIT_PEAKS_ON_PLOT:
             self._canvas.set_peak_target(panel.path)
-        if not panel.follow.isChecked() and panel.path is not None:
-            return
-        if panel.path in self._plotted_2d():           # changed while PP was closed
+        if panel.follow.isChecked() and panel.path in self._plotted_2d():
+            # changed while PP was closed
             self._peaks_link.join(panel.path)
         target = self._peaks_target()
         if target is not None and not panel.shows(target):
@@ -1144,6 +1154,8 @@ class MainWindow(QMainWindow):
                 peaks.shutdown()
                 peaks.close()
                 self._peaks_panel = None
+            if self._peak_lists is not None:
+                self._peak_lists.shutdown()
             self._browser.shutdown()
         finally:
             super().closeEvent(event)
@@ -1335,6 +1347,8 @@ class MainWindow(QMainWindow):
         however much data the explorer holds.
         """
         self._browser.refresh_all()
+        if self._peak_lists is not None:
+            self._peak_lists.search_again()
         if self._canvas.reload_plotted():
             self.statusBar().showMessage(
                 "Refreshing: checking plotted spectra for new processed data\u2026",

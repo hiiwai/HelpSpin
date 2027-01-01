@@ -2,7 +2,7 @@
 
 ## 0.10.0 - 2027-01-01 (not published until confirmed)
 
-One version for the whole peak picking work, in place of the test builds
+One version for the whole peak picking work, in place of the builds
 numbered 0.9.45 to 0.9.49. Asked for: "on Helspin need pp module to do", "high
 quality peak picking system originally for 2D but extend to 3D without
 displaying it", "helspin and update ... with PP function".
@@ -40,8 +40,16 @@ displaying it", "helspin and update ... with PP function".
   The key and the peaks are in saved and copied images.
 - **Doubtful** in the PP window marks places that just missed the least score;
   **Scores** writes the scores beside the peaks.
-- **Follow main** in the PP window keeps spectrum, range and contours the same in
-  both; off, each keeps its own.
+- **Saved lists of a plotted spectrum appear by themselves**, found in the sample's
+  folder and matched to the experiment. Added lists, ticks and colours are
+  remembered. Asked for: "saved list can be shown there?".
+- **Numbered lists for a titration**: Save list… can write a point number (01, 02,
+  03 …) with ligand and protein concentration and temperature into the list.
+  The panel shows number and concentration, in order. Asked for: "saved
+  01,02,03 04 number for peak list with ligand concentration header". CSP and Kd
+  are not calculated yet.
+- **PP has its own zoom and contours**; it starts with those of the main window.
+  **Follow main zoom** keeps them the same. The spectrum is the same in both.
 - **The map in the PP window is HelSpin's own plot**: same wheel, X and Y zoom,
   range boxes, contour settings, colours and right-click menu.
 - PP… shows the spectrum selected in Loaded spectra. A list in the window switches between spectra; corrections and
@@ -70,7 +78,7 @@ MR-Ai and ARTINA scored without having seen the protein:
 | 15N HSQC (3) | 0.98 | 0.96 | 0.93 | 0.92 |
 | 3D (10) | 0.80 | - | 0.78 | 0.61 |
 
-### If you used the 0.9.45 test build
+### If you used 0.9.45
 
 It gave wrong 1H ppm for spectra of which only part of the 1H width is stored
 (STSI, as in most HSQCs cut at the water). **Save lists from such spectra

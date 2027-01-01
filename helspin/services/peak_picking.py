@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from ..domain import artina_net
-from ..domain.peak_list import AUTO, HAND, Peak, PeakList
+from ..domain.peak_list import AUTO, HAND, Peak, PeakList, Point
 from ..domain.peak_ranker import Ranker, automatic_cut
 from ..domain.peaks import (
     FEATURES,
@@ -94,6 +94,7 @@ class Session:
     # scores that came with the candidates, where no ranker makes them
     given: np.ndarray | None = None
     left_out: int = 0                         # weaker maxima that were not judged
+    point: Point | None = None                # its place in a series, once saved so
     _history: list[Any] = field(default_factory=list)
     _added_ident: int = 0
 
@@ -184,7 +185,7 @@ class Session:
         return PeakList(tuple(a.nucleus for a in self.spectrum.axes), found,
                         self.noise, str(self.spectrum.path),
                         self.spectrum.pulse_program,
-                        tuple(a.mhz for a in self.spectrum.axes))
+                        tuple(a.mhz for a in self.spectrum.axes), self.point)
 
     # -- corrections, each undoable ---------------------------------------
 

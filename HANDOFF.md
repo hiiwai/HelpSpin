@@ -1272,20 +1272,50 @@ Main would be good to show several peak list", then "not happy" while they were.
 - **The main plot draws `PeakLayer`s and has no edit target.** Hideo has not
   confirmed "editing only in PP": `MainWindow.EDIT_PEAKS_ON_PLOT = True` brings
   clicks, hp, mp, np and dp back there. The tests of that run with it on.
-- **Follow main** (on): one spectrum, range and contours in both, through
-  `MapLink`. Off: nothing crosses over in either direction.
+- **Follow main zoom** (off from the start, kept in QSettings): range and contours
+  the same in both, through `MapLink`. Off: main's are copied once when PP opens
+  a spectrum (`MapLink.copy`), then each keeps its own; `PeaksPanel._views` holds
+  PP's per spectrum. **The spectrum follows the selection in both cases**: with
+  PP on another spectrum Hideo thought the lists were missing.
+- **Saved lists** (`infrastructure/peak_files.py`, searched on a thread by
+  `PeakListsPanel`): `belongs()` goes by "# Picked from sample/expno", else by the
+  file name (sample_expno, or the number alone). One "# Point …" line holds
+  number, ligand, protein (uM) and temperature (K), see `domain.peak_list.Point`;
+  also in JSON, CSV and the TopSpin details, not in Sparky. `ListMemory` keeps
+  ticks, colours, removed and added lists in `data_dir()/peak-lists.json`.
+  CYANA reading these comment lines has not been tried.
 - **Doubtful** (`Session.doubtful`): odds at most 6 times below the cut. My pick.
 - Agreement of two lists uses PP's typical peak width where known, else 0.03 ppm
   1H and 0.3 ppm in 15N and 13C.
-- Not done: lists in sessions, opening a saved list in PP for editing, a colour
+- Not done: lists in session files, opening a saved list in PP for editing, a colour
   per spectrum for titrations.
+
+### Next after 0.10.0: titration, CSP and Kd (not built)
+
+Hideo wants the numbered lists for "ligand titration for Kd determination with
+conc, or temp parameters". The steps are a proposal, **not confirmed by Hideo**:
+
+1. A table of the series from the points already in the lists: number, spectrum,
+   ligand, protein, temperature; missing values typed in.
+2. Follow each peak from point to point, same number throughout; doubtful and
+   lost ones are shown to be corrected, not guessed.
+3. CSP per peak, sqrt(dH² + (a·dN)²), a = 0.14 for 15N to be agreed; bar plot.
+4. Kd with its error from the quadratic (ligand depletion) equation, per peak and
+   shared, with the protein concentration of each point; a warning when the
+   curve does not reach far enough to fix Kd.
+5. Temperature series: shift change per degree, ppb/K, per peak.
+
+Needed first: one real titration of Hideo's, best with a known Kd. Beware: the plot
+axis and the lists differ by up to a point (SW over SI - 1 against SI), so take
+CSP from the lists only.
 
 ### Build numbers
 
-Test builds of one version are `0.10.0+build2` in `pyproject.toml`, shown as
-"0.10.0 build 2" (`VERSION_TEXT`). pip does not replace an installed 0.10.0 with
-another 0.10.0 from git, but it does when the build number differs. **Raise it
-with every delivery and take it off for the merge and for installers.** The
+Builds of one version are `0.10.0+build3` in `pyproject.toml`, shown as
+"0.10.0 build 3" (`VERSION_TEXT`). pip does not replace an installed 0.10.0 with
+another 0.10.0 from a zip, but it does when the build number differs. **Raise it
+with every delivery and take it off for
+installers.** The
 first 0.10.0 had none.
 
 ### Roles of the methods (settled by Hideo, 2027-01-01)

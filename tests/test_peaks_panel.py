@@ -514,6 +514,7 @@ def both(window, expno, qtbot):
     window.show()
     _plot(window, qtbot, expno)
     window._show_peaks()
+    window._peaks_panel.follow.setChecked(True)
     _settle(qtbot, window)
     return window
 

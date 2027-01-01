@@ -8,6 +8,7 @@ WORKER-SAFE: file reads and numpy, no Qt.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import warnings
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ class PeakSpectrum:
     path: Path
     name: str
     pulse_program: str = ""
+    kelvin: float | None = None       # as set (Bruker TE)
 
     @property
     def ndim(self) -> int:
@@ -128,10 +130,15 @@ def _bruker(path: Path) -> PeakSpectrum:
         raise PeakError(f"{folder}: the submatrix layout could not be read")
     axes = [_bruker_axis(dic.get(key) or {}, expno / key.replace("proc", "acqu"), size)
             for key, size in zip(keys, data.shape, strict=True)]
-    program = ""
+    program, kelvin = "", None
     if (expno / "acqus").is_file():
-        program = strip_jcamp(read_acqus(expno / "acqus").get("PULPROG")) or ""
-    return PeakSpectrum(data, tuple(axes), path, dataset_name(path), program)
+        acqus = read_acqus(expno / "acqus")
+        program = strip_jcamp(acqus.get("PULPROG")) or ""
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            kelvin = float(acqus["TE"])
+        if kelvin is not None and not 0 < kelvin < 1000:       # never set
+            kelvin = None
+    return PeakSpectrum(data, tuple(axes), path, dataset_name(path), program, kelvin)
 
 
 def _nmrpipe(path: Path) -> PeakSpectrum:

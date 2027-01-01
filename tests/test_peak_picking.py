@@ -235,7 +235,8 @@ def test_xeasy_layout_and_reading_back(peaks):
     text = to_xeasy(peaks)
     lines = text.splitlines()
     assert lines[:3] == ["# Number of dimensions 2", "#INAME 1 HN", "#INAME 2 N"]
-    assert lines[3].split()[:5] == ["3", "8.250", "120.123", "1", "U"]
+    assert lines[3].startswith("# Picked from ")
+    assert lines[4].split()[:5] == ["3", "8.250", "120.123", "1", "U"]
     limits = [(135.0, 103.0), (11.0, 6.0)]
     again = from_xeasy(text, ("15N", "1H"), limits)
     assert [p.ident for p in again.peaks] == [3, 8]
