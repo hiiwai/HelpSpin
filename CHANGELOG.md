@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.44.1 - 2027-01-01
+
+Same program as 0.9.44, now with the Mac and Windows installers. 0.9.44 was
+published without them, and a published release cannot be changed.
+
 ## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
 
 ### Fixed: which TRACT experiment is shown

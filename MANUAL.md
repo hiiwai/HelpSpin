@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.9.44
+Version 0.9.44.1
 
 Compare Bruker NMR spectra and build publication figures.
 
