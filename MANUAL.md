@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.10.0
+Version 0.10.3
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -896,8 +896,8 @@ to keep range and contours the same in both; HelSpin remembers the choice.
 
 Found peaks are red **+**, peaks added or moved by hand red **×**, and selected
 ones have an orange ring. Grey **+** are doubtful places that just missed the
-least score: they are not in the list, and a double-click adds one (**Doubtful**
-hides them). **Scores** writes the score beside each peak, **Numbers** its
+least score: they are not in the list. **Double-click a grey one to confirm it**;
+it turns red and is in the list (**Doubtful** hides the grey ones). **Scores** writes the score beside each peak, **Numbers** its
 number or label. Peaks are corrected only in this window:
 
 | | |

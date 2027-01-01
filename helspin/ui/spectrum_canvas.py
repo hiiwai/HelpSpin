@@ -2559,6 +2559,16 @@ class SpectrumCanvas(QWidget):
         for scale, ppm in ((trace.ppm_f1, y), (trace.ppm_f2, x)):
             step = (float(scale[-1]) - float(scale[0])) / max(len(scale) - 1, 1)
             point.append((ppm - float(scale[0])) / step)
+        marks = self._peak_marks.get(self._peak_target)
+        if not moving and marks is not None and marks.doubtful is not None:
+            # on or near a grey one: that one is meant, not a new peak beside it
+            at = self._peak_ppm(trace, marks.doubtful)
+            far = np.hypot(*(ax.transData.transform(at[:, ::-1])
+                             - ax.transData.transform((x, y))).T)
+            i = int(np.argmin(far))
+            ratio = float(self._canvas.devicePixelRatioF() or 1.0)
+            if far[i] <= self.PEAK_PICK_PIXELS * ratio:
+                point = [float(v) for v in marks.doubtful[i]]
         if moving:
             self.peakMoveWanted.emit(self._peak_target, moving, *point)
         else:

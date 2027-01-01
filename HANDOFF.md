@@ -1201,7 +1201,7 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   `test_start_up_does_not_import_the_tract_code`): `_show_tract` imports the
   panel; scipy is imported inside the fit functions, on the worker.
 
-## PP window, peak picking (0.10.0)
+## PP window, peak picking (0.10.3)
 
 Automatic picking with the MR-Ai P3 networks. 0.10.0 is one version for the
 whole PP work; 0.9.45 to 0.9.49 were numbers of test builds, never published.
@@ -1309,14 +1309,11 @@ Needed first: one real titration of Hideo's, best with a known Kd. Beware: the p
 axis and the lists differ by up to a point (SW over SI - 1 against SI), so take
 CSP from the lists only.
 
-### Build numbers
+### Version numbers
 
-Builds of one version are `0.10.0+build3` in `pyproject.toml`, shown as
-"0.10.0 build 3" (`VERSION_TEXT`). pip does not replace an installed 0.10.0 with
-another 0.10.0 from a zip, but it does when the build number differs. **Raise it
-with every delivery and take it off for
-installers.** The
-first 0.10.0 had none.
+Hideo, 2027-01-01: no build numbers, plain versions. 0.10.3 was first "0.10.0 build
+3". **Every delivery raises the last number** (0.10.4, 0.10.5 ...), in
+`pyproject.toml`, CHANGELOG and MANUAL; pip then replaces the installed one.
 
 ### Roles of the methods (settled by Hideo, 2027-01-01)
 

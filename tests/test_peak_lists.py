@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from matplotlib.backend_bases import MouseEvent
 from PySide6.QtCore import Qt
 
 from helspin.__main__ import MainWindow
@@ -215,6 +216,33 @@ def test_doubtful_places_are_grey_in_pp_only_and_can_be_added(both):
     pp.doubtful.setChecked(False)
     pp.undo()
     assert pp.marks().doubtful is None
+
+
+@pytest.mark.parametrize("beside", [0, 3, 8])
+@pytest.mark.parametrize("zoom", ["", "x", "y"])
+def test_a_double_click_near_a_grey_one_confirms_it(both, zoom, beside):
+    pp, plot = both._peaks_panel, both._peaks_panel.plot
+    pp.follow.setChecked(False)
+    scores = np.array(pp.session.scores)
+    shown = np.flatnonzero(pp.session.shown())
+    scores[shown] = 0.9
+    scores[shown[0]] = 0.3
+    pp.session.scores, pp.session.settings.cut = scores, 0.5
+    pp._show_list()
+    plot.set_zoom_mode(zoom == "x")
+    plot.set_y_zoom_mode(zoom == "y")
+    plot._canvas.draw()
+    view, ax = plot.map_view(), plot._map_axes[0][0]
+    f1, f2 = pp.session._ppm[shown[0]]
+    x, y = ax.transData.transform((f2, f1)) + (beside, 0)
+    for double in (False, True):
+        for kind in ("button_press_event", "button_release_event"):
+            event = MouseEvent(kind, plot._canvas, x, y, 1,
+                               dblclick=double and "press" in kind)
+            plot._canvas.callbacks.process(kind, event)
+    assert shown[0] in pp.session.kept and not pp.session.added
+    assert len(pp.model.rows) == POSITIVE and pp.marks().doubtful is None
+    assert plot.map_view() == view
 
 
 def test_compare_moves_to_the_plot(both):

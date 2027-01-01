@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.10.0 - 2027-01-01 (not published until confirmed)
+## 0.10.3 - 2027-01-01 (not published until confirmed)
+
+Three earlier states of this were called 0.10.0, 0.10.0 build 2 and build 3. From
+here every delivery has its own plain number: 0.10.3, 0.10.4 and so on.
 
 One version for the whole peak picking work, in place of the builds
 numbered 0.9.45 to 0.9.49. Asked for: "on Helspin need pp module to do", "high
@@ -39,7 +42,9 @@ displaying it", "helspin and update ... with PP function".
   saved `.peaks` and `.json` lists. It counts what two lists have in common.
   The key and the peaks are in saved and copied images.
 - **Doubtful** in the PP window marks places that just missed the least score;
-  **Scores** writes the scores beside the peaks.
+  **Scores** writes the scores beside the peaks. A double-click on or near a grey
+  one confirms it. Until build 3, one a few pixels beside it, on a zoomed-out map,
+  added a new peak there and left the grey one.
 - **Saved lists of a plotted spectrum appear by themselves**, found in the sample's
   folder and matched to the experiment. Added lists, ticks and colours are
   remembered. Asked for: "saved list can be shown there?".
