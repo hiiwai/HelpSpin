@@ -1,138 +1,75 @@
 # Changelog
 
-## 0.9.49 - 2027-01-01 (test build -- not published until confirmed)
+## 0.10.0 - 2027-01-01 (not published until confirmed)
 
-### Added: Height / noise from the contours on the map
-
-Asked for: "visual noise level by wheel will be consider by Peakpicking ?",
-"okay the next build".
-
-- **From contours**, beside Height / noise in the PP window, sets it to the
-  lowest contour on the map: turn the wheel until the noise is gone, then press
-  it, and peaks below that contour are left out. Turning the wheel afterwards
-  does not change the peaks.
-
-## 0.9.48 - 2027-01-01 (test build -- not published until confirmed)
-
-### Added: DEEP Picker as a third peak picking method in the PP window
-
-Asked for: "go head more if possible".
-
-- **Method → DEEP Picker** (Li et al., Nat. Commun. 12, 5229 (2021)) for 2D
-  spectra. It also finds overlapped peaks that show only as a shoulder. Least
-  score, corrections, saving and comparing work as with MR-Ai.
-- **It is a separate program under GPL 3.0 and not part of HelSpin.** The first
-  time, HelSpin offers to fetch its source from its authors and compile it
-  (about a minute, needs a C++ compiler), or to use one you already have.
-- On three 15N HSQCs with expert-edited lists: mean average precision 0.96
-  (MR-Ai 0.98, ARTINA 0.93). It takes more noise than MR-Ai: check weak peaks.
-- ARTINA's deconvolution network was tested too and left out: on the same
-  spectra it added 63 peaks, of which 8 were real.
-
-## 0.9.47 - 2027-01-01 (test build -- not published until confirmed)
-
-### Added: ARTINA as a second peak picking method in the PP window
-
-Asked for: "Can you implement at the same time other ml pp algorithm from other
-literatures", "First artina".
-
-- **Method → ARTINA** judges every maximum with the peak picking network of
-  ARTINA (Klukowski, Riek, Güntert, Nat. Commun. 13, 6151 (2022)), 2D and 3D.
-  Least score, corrections, saving and comparing work as with MR-Ai.
-- **Its trained model is not part of HelSpin**, because nmrtist.org does not
-  allow passing it on. The first time, HelSpin offers to download it from there
-  (20 MB of the 1.9 GB archive) or to take a file already downloaded.
-- No TensorFlow: the network runs in numpy and gives the same answers.
-- On spectra of three proteins with expert-edited lists, each scored by a model
-  that had not seen the protein: about as good as MR-Ai in 3D (mean average
-  precision 0.78 against 0.80), less good in 15N HSQCs (0.93 against 0.98).
-- New dependency: h5py, to read the model file.
-
-## 0.9.46 - 2027-01-01 (test build -- not published until confirmed)
-
-### Added: the PP window and the plot work as one
-
-Asked for: "I want to have [them] properly synchronized", "zoom and counter in
-PP canvas should exactly the same way as Helspin main canvas".
-
-- **The map in the PP window is HelSpin's own plot**, not a second version of
-  it: same wheel (contour height, no zoom), X zoom and Y zoom, Full, Left,
-  Right, range boxes, contour settings, colours and right-click menu. Dragging
-  no longer moves the map.
-- **Range, contours and colours follow in both directions** between the PP
-  window and the plot, for a spectrum that is on the plot.
-- **Peaks are drawn on HelSpin's plot**, and can be selected, added
-  (double-click or hp in the right-click menu), moved and deleted (Delete or
-  dp) there as well. They stay visible when the PP window is closed.
-- **Peaks can be moved**: hold Ctrl (Cmd on a Mac) and drag the peak, or choose
-  **mp** in the right-click menu and click the new place; Esc gives up. The
-  number and the label stay, Undo brings the peak back.
-- **np: to the nearest top**: in the right-click menu and as a button, moves one
-  peak or all selected ones to the nearest highest point, in one undo step. A
-  top that already has a peak is not taken twice. Prototype.
-- **The least score is found for each spectrum** from its own scores. Moving
-  the slider switches to the value set by hand; ticking **Auto** goes back.
-  Weak spectra gain most: with noise added to three HSQCs the mean F1 rose from
-  0.39 (fixed 0.35) to 0.63.
-
-- **Peak lists know the kind of spectrum**: the Bruker pulse program, nuclei and
-  field are saved in `.json`, `.csv`, TopSpin (PeakPickDetails) and XEASY (a
-  comment line) lists and with Keep as checked, for training by spectrum type
-  later. Sparky lists have no place for them.
-
-### Fixed: wrong 1H ppm in the PP window for partly stored spectra
-
-- When only part of the 1H width is stored (STSI, as in most HSQCs cut at the
-  water), 0.9.45 applied the cut twice: the map and the 1H ppm of the PP window
-  and of saved lists were compressed. **Lists saved with 0.9.45 from such
-  spectra should be saved again.** The picking itself was not affected.
-
-### Fixed: one peak, two crosses
-
-- A place where only the probability has a maximum, closer than half a peak
-  width to a stronger peak, is that same peak and is no longer listed.
-
-### Fixed: PP… showed another spectrum than the plot
-
-Reported on 0.9.45: "why helspin and PP module spectra does not match, open
-other spectra". A row clicked in the explorer after plotting won over the plot.
-
-- **PP… always shows the spectrum selected in Loaded spectra.** The explorer
-  counts only when no 2D is plotted (also the way to open a 3D).
-- **An open PP window follows** when another spectrum is selected there.
-- **Spectrum list in the PP window** to switch between the plotted spectra and
-  those opened in it. Corrections and settings of each are kept.
-- A spectrum with other nuclei starts from the usual settings again.
-- "Leave out" works only when the direct dimension is 1H.
-- Pick peaks reads the spectrum from the disk again, in case it was reprocessed.
-- On 2D spectra other than 1H-15N the window says that MR-Ai was not checked
-  on them.
-- The score slider is no longer tiny on macOS.
-
-## 0.9.45 - 2027-01-01 (test build -- not published until confirmed)
+One version for the whole peak picking work, in place of the test builds
+numbered 0.9.45 to 0.9.49. Asked for: "on Helspin need pp module to do", "high
+quality peak picking system originally for 2D but extend to 3D without
+displaying it", "helspin and update ... with PP function".
 
 ### Added: automatic peak picking (PP…)
 
-Requested: "on Helspin need pp module to do", "high quality peak picking system
-originally for 2D but extend to 3D without displaying it".
-
-- **PP…** on the toolbar, next to TRACT…, and in the File menu opens a window that picks the
-  2D selected on the plot, or a processed 2D or 3D selected in the explorer.
-  NMRPipe and XEASY spectra can be opened there too.
-- Picking uses the MR-Ai peak probability networks (MRAi_P3, Jahangiri and
-  Orekhov, MIT licence). They run inside HelSpin; TensorFlow is not needed.
-- Every peak has a score from 0 to 1. A slider sets the least score kept.
-- Corrections by hand: double-click adds a peak, Delete removes, Undo.
-- A 3D is picked the same way and listed in the table, not drawn.
-- Lists are saved for CYANA / XEASY, Sparky, TopSpin, as CSV or as HelSpin's
-  own file. Another list can be laid over the picked one to compare them.
-- "Keep as checked" stores a corrected spectrum for training later. Nothing
+- **PP…** on the toolbar, next to TRACT…, and in the File menu opens the peak
+  picking window for a processed 2D or 3D; NMRPipe and XEASY spectra can be
+  opened there too. A 3D is picked the same way and listed in the table, not
+  drawn.
+- **MR-Ai is the main method**: the MRAi_P3 networks (Jahangiri and Orekhov, MIT
+  licence) run inside HelSpin, without TensorFlow. On other 2D spectra than
+  1H-15N the window says that it was not checked on them.
+- Every peak has a score from 0 to 1. The least score kept is found for each
+  spectrum (**Auto**) or set with a slider.
+- **Height / noise → From contours** takes the lowest contour on the map, as the
+  wheel left it: peaks below it are left out. Turning the wheel later does not
+  change the peaks.
+- **Corrections by hand**, with Undo: add (double-click, or hp in the right-click
+  menu), delete (Delete or dp), move (Ctrl or Cmd and drag, or mp), and np to
+  move peaks to the nearest top (prototype).
+- **Lists** for CYANA / XEASY, Sparky, TopSpin, as CSV or as HelSpin's own file.
+  The Bruker pulse program, nuclei and field are saved with them, except in
+  Sparky lists, which have no place for them. Another list can be laid over the
+  picked one to compare them.
+- **Keep as checked** stores a corrected spectrum for training later. Nothing
   learns from these yet.
 
-This is the first step of the 0.10.0 peak picking plan: the "2D with pp" mode
-on the main plot, shared peak numbers for titrations and I/I0 come next.
+### Added: the PP window and the plot work as one
 
-1976 tests (53 new).
+- **The map in the PP window is HelSpin's own plot**: same wheel, X and Y zoom,
+  range boxes, contour settings, colours and right-click menu. Range, contours
+  and colours follow in both directions.
+- PP… shows the spectrum selected in Loaded spectra and follows when another is
+  selected. A list in the window switches between spectra; corrections and
+  settings of each are kept.
+- Peaks are drawn on HelSpin's plot too, can be corrected there, and stay when
+  the PP window is closed.
+
+### Added: ARTINA and DEEP Picker, for comparison only
+
+Both are used with the models their authors released and are not retrained.
+
+- **Method → ARTINA** (Klukowski, Riek, Güntert, Nat. Commun. 13, 6151 (2022)),
+  2D and 3D. Its model is not part of HelSpin, because nmrtist.org does not allow
+  passing it on: the first time, HelSpin offers to download it from there (20 MB)
+  or to take a file already downloaded.
+- **Method → DEEP Picker** (Li et al., Nat. Commun. 12, 5229 (2021)), 2D. It also
+  finds overlapped peaks that show only as a shoulder, but takes more noise. It
+  is a separate program under GPL 3.0 and not part of HelSpin: the first time,
+  HelSpin offers to fetch its source from its authors and compile it (about a
+  minute, needs a C++ compiler), or to use one you already have.
+- New dependency: h5py, to read the ARTINA model file.
+
+Mean average precision on spectra of three proteins with expert-edited lists,
+MR-Ai and ARTINA scored without having seen the protein:
+
+| | MR-Ai | DEEP Picker | ARTINA | height alone |
+|---|---|---|---|---|
+| 15N HSQC (3) | 0.98 | 0.96 | 0.93 | 0.92 |
+| 3D (10) | 0.80 | - | 0.78 | 0.61 |
+
+### If you used the 0.9.45 test build
+
+It gave wrong 1H ppm for spectra of which only part of the 1H width is stored
+(STSI, as in most HSQCs cut at the water). **Save lists from such spectra
+again.**
 
 ## 0.9.44 - 2026-12-29 (test build -- not published until confirmed)
 

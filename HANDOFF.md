@@ -1201,11 +1201,17 @@ The standalone tract_core.py / tract_gui.py, built in. File -> TRACT….
   `test_start_up_does_not_import_the_tract_code`): `_show_tract` imports the
   panel; scipy is imported inside the fit functions, on the worker.
 
-## PP window, peak picking (0.9.45)
+## PP window, peak picking (0.10.0)
 
-Automatic picking with the MR-Ai P3 networks. First step of the 0.10.0 plan
-("2D with pp" on the main plot, shared numbers, I/I0), which reuses everything
-below the window.
+Automatic picking with the MR-Ai P3 networks. 0.10.0 is one version for the
+whole PP work; 0.9.45 to 0.9.49 were numbers of test builds, never published.
+The test build 0.9.45 had wrong 1H ppm for spectra stored in part (STSI).
+
+**Not built, moved to 0.11.0** (the plan once called 0.10.0): mode pull-down with
+"2D with pp" on the main plot, target spectrum, pp at the exact point, ft
+(Gaussian fit), peak numbers shared across a titration, copy peaks,
+concentrations, I/I0, peaks in sessions. It reuses everything below the window.
+Training (below) is later too, without a version.
 
 - **Layers**: `domain/p3_net.py` (the networks in numpy), `domain/peaks.py`
   (candidates and 13 measurements each), `domain/peak_ranker.py` (one score from
@@ -1230,9 +1236,9 @@ below the window.
   0.727), so nothing learns yet; "Keep as checked" collects material.
 - **ppm**: one step is SW / SI, TopSpin's rule. `AxisCalibration`, used by the
   plots, spreads SW over SI - 1 steps: up to one point apart at the right edge.
-- **PP shows what the plot shows** (0.9.46): `_peaks_target` prefers Loaded
+- **PP shows what the plot shows**: `_peaks_target` prefers Loaded
   spectra; "the last click wins", right for TRACT, was reported as a mismatch.
-- **One plot class** (0.9.46): the map in PP is a second `SpectrumCanvas`, so
+- **One plot class**: the map in PP is a second `SpectrumCanvas`, so
   nothing about zoom or contours is written twice. `ui/map_link.py` copies the
   state of one 2D (`map_state` / `take_map_state`) from the canvas acted on to
   the other after a 60 ms pause. A new per-trace or canvas setting that changes
@@ -1240,7 +1246,7 @@ below the window.
 - **Peaks on a canvas**: `set_peak_marks` (points, not ppm, so the crosses sit
   on the contours) and the signals `peakClicked`, `peakWanted`,
   `peakMoveWanted`, `peakUnwanted`. The canvas edits nothing itself; `Session`
-  does. 0.10.0 can use the same ones without the window.
+  does. 0.11.0 can use the same ones without the window.
 - **Automatic least score** (`automatic_cut`): Otsu's split of the log-odds of
   all candidates above 5 x noise, never above 0.5. Held-out proteins, mean F1,
   fixed 0.35 -> automatic: 2D 0.900 -> 0.907, 3D 0.753 -> 0.761; three HSQCs
@@ -1258,7 +1264,7 @@ below the window.
 and DEEP Picker are there **only for comparison**: used with the models their
 authors released, never retrained. Keep as checked stays off for them.
 
-### From contours (0.9.49)
+### From contours
 
 `PeaksPanel.take_contour_height` takes the height of the lowest contour
 (`SpectrumCanvas.lowest_contour`: Base sigma and the wheel's y_scale included)
@@ -1266,7 +1272,7 @@ and divides it by PP's own noise. Base sigma cannot be copied: the plot and
 `domain.peaks.noise_level` estimate the noise differently. A button and not a
 link, so that looking around never changes the list.
 
-### ARTINA (0.9.47)
+### ARTINA
 
 - **Files**: `domain/artina_net.py` (pp-ResNet in numpy),
   `infrastructure/artina_model.py` (download or file -> `data_dir()/models/
@@ -1299,7 +1305,7 @@ link, so that looking around never changes the list.
 - "Keep as checked" stays off with ARTINA: it has none of the 13 measurements
   that training MR-Ai's score needs.
 
-### DEEP Picker (0.9.48)
+### DEEP Picker
 
 - **GPL 3.0: nothing of it may enter HelSpin**, neither source nor weights nor
   program. `infrastructure/deep_picker.py` fetches the source at a fixed commit,
@@ -1328,8 +1334,8 @@ Discussed with Hideo on 2027-01-01 and asked to be written down, not built yet.
 
 | Step | State |
 |---|---|
-| Keep as checked: spectrum, peaks, measurements and verdict per candidate | built (0.9.45) |
-| Lists and checked spectra carry PULPROG, nuclei and field | built (0.9.46 test build) |
+| Keep as checked: spectrum, peaks, measurements and verdict per candidate | built (0.10.0) |
+| Lists and checked spectra carry PULPROG, nuclei and field | built (0.10.0) |
 | Load an existing list as the spectrum's peaks | later |
 | Train button in the PP window | later |
 | Models by spectrum type and sample kind | later |
