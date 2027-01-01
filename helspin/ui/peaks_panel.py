@@ -57,31 +57,44 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.dataset_index import data_dir
-from ..domain.paths import dataset_name
+from ..domain.paths import dataset_name, split_procno
 from ..domain.peak_list import (
     HAND,
     WRITERS,
     PeakList,
     PeakListError,
     Point,
+    belongs,
     file_stem,
     match,
+    to_dynamics,
 )
 from ..domain.peak_ranker import HIGHEST_CUT, LOWEST_CUT, USUAL_CUT
 from ..domain.peaks import PeakError, noise_level
 from ..infrastructure import artina_model, deep_picker
-from ..infrastructure.peak_files import READABLE, read_peak_list, series_in
+from ..infrastructure.peak_files import (
+    READABLE,
+    check_inside,
+    foreign_list,
+    lists_in,
+    procno_folder,
+    read_peak_list,
+    save_for_bruker,
+    series_in,
+)
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
 from ..services.peak_picking import (
     ARTINA,
     DEEP,
+    FROM_LIST,
     JUDGED,
     MR_AI,
     SIMPLE,
     Session,
     Settings,
     start,
+    start_from,
 )
 from .adjustment_bar import AdjustmentBar
 from .dataset_model import MIME_DATASET
@@ -94,6 +107,7 @@ NO_DATA_HINT = (
     "explorer, and press PP\u2026 on the toolbar, or use Open\u2026 here, or drag an "
     "experiment in from the explorer."
 )
+MOST_OFFERED = 30                # lists of the sample's folder in a menu
 MAX_NUMBERS = 400                # more peak numbers in view than this is a smear
 
 # Jobs are owned by Python, not by Qt; see tract_panel.py.
@@ -186,15 +200,24 @@ class _PeakTable(QAbstractTableModel):
         super().__init__(parent)
         self.peaks = PeakList(())
         self.rows: list = []
+        self.check: dict[int, str] = {}            # peak: why to look at it
         self._sort = (-1, Qt.AscendingOrder)
 
     def _values(self, p) -> list:
         ratio = p.height / self.peaks.noise if self.peaks.noise > 0 else math.nan
         # the direct dimension first, as peaks are read out: 8.25, 120.4
-        return [p.ident, p.ppm[-1], *p.ppm[:-1], ratio, p.score, p.origin, p.label]
+        return [p.ident, p.ppm[-1], *p.ppm[:-1], ratio, p.score,
+                self._origin(p), p.label]
 
-    def set_peaks(self, peaks: PeakList) -> None:
+    def _origin(self, p) -> str:
+        why = self.check.get(p.ident)
+        if why:
+            return f"check: {why}"
+        return "by hand" if p.origin == HAND else p.origin
+
+    def set_peaks(self, peaks: PeakList, check: dict[int, str] | None = None) -> None:
         self.beginResetModel()
+        self.check = check or {}
         self.peaks = peaks
         self.rows = list(peaks.peaks)
         self._order()
@@ -248,8 +271,6 @@ class _PeakTable(QAbstractTableModel):
             n = self.peaks.ndim
             return (f"{value:.3f}" if column <= n or (column == n + 2 and value < 0.1)
                     else f"{value:.1f}" if column == n + 1 else f"{value:.2f}")
-        if value == HAND:
-            return "by hand"
         return "" if value is None else value
 
     def flags(self, index):
@@ -337,6 +358,13 @@ class PeaksPanel(QWidget):
         self.btn_pick = QPushButton("Pick peaks")
         self.btn_pick.setToolTip("Pick this spectrum again from the beginning")
         self.btn_pick.clicked.connect(self._pick_or_stop)
+        self.btn_from = QPushButton("Start from list\u2026")
+        self.btn_from.setToolTip(
+            "Instead of picking: go on with an existing list, for example that of the\n"
+            "titration point before. Numbers and labels stay the same. Then use Adapt.")
+        self.from_menu = QMenu(self.btn_from)
+        self.from_menu.aboutToShow.connect(self._fill_from_menu)
+        self.btn_from.setMenu(self.from_menu)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setVisible(False)
@@ -391,7 +419,10 @@ class PeaksPanel(QWidget):
         form.addRow("Height / noise", height)
         form.addRow("Sign", self.signs)
         form.addRow(out)
-        form.addRow(self.btn_pick)
+        begin = QHBoxLayout()
+        begin.addWidget(self.btn_pick, 1)
+        begin.addWidget(self.btn_from, 1)
+        form.addRow(begin)
         form.addRow(self.progress)
 
         self.model = _PeakTable(self)
@@ -433,6 +464,37 @@ class PeaksPanel(QWidget):
         for w in (self.btn_checked, self.btn_save, self.btn_compare):
             files.addWidget(w)
 
+        self.btn_region, self.btn_adapt_chosen, self.btn_adapt_all = (
+            QPushButton(text) for text in ("Region\u2026", "Selected", "All"))
+        what = ("\nto the peak tops near them, all together: no two on one top.\n"
+                "A peak with no top in reach stays. Doubtful ones are marked.\n"
+                "Tops lower than Height / noise do not count.")
+        self.btn_region.setToolTip("Drag a box on the map: moves the peaks in it" + what)
+        self.btn_adapt_chosen.setToolTip("Moves the selected peaks" + what)
+        self.btn_adapt_all.setToolTip("Moves every peak" + what)
+        self.btn_region.clicked.connect(lambda: self.plot.want_peak_box(True))
+        self.btn_adapt_chosen.clicked.connect(lambda: self.adapt(self.selected()))
+        self.btn_adapt_all.clicked.connect(
+            lambda: self.adapt({p.ident for p in self.model.rows}))
+        self.reach = _dspin(0.01, 1.0, 0.1, 0.01, 2)
+        self.reach.setSuffix(" ppm")
+        self.reach.setToolTip(
+            "How far a peak may move, in ppm of 1H. 15N counts 0.14 times and 13C 0.25\n"
+            "times as much: 0.10 allows 0.7 ppm in 15N, or 0.4 ppm in 13C.")
+        adapting = QHBoxLayout()
+        for w in (QLabel("Adapt"), self.btn_region, self.btn_adapt_chosen,
+                  self.btn_adapt_all, QLabel("up to"), self.reach):
+            adapting.addWidget(w)
+        self.btn_next = QPushButton()
+        self.btn_next.setToolTip("Show the next peak that Adapt was not sure of")
+        self.btn_next.clicked.connect(self.show_next_check)
+        self.btn_right = QPushButton("Right as it is")
+        self.btn_right.setToolTip("The selected peaks need no more checking")
+        self.btn_right.clicked.connect(lambda: self.is_right(0))
+        checking = QHBoxLayout()
+        checking.addWidget(self.btn_next, 1)
+        checking.addWidget(self.btn_right, 1)
+
         left = QWidget()
         side = QVBoxLayout(left)
         side.setContentsMargins(0, 0, 0, 0)
@@ -444,6 +506,8 @@ class PeaksPanel(QWidget):
         side.addWidget(self.follow)
         side.addWidget(pick)
         side.addWidget(self.table, 1)
+        side.addLayout(adapting)
+        side.addLayout(checking)
         side.addLayout(edit)
         side.addLayout(files)
 
@@ -458,6 +522,9 @@ class PeaksPanel(QWidget):
         self.plot.peakMoveWanted.connect(lambda _p, n, *at: self.move_to_point(n, *at))
         self.plot.peakTopWanted.connect(lambda _p, n: self.to_top(n))
         self.plot.peakMoving.connect(self.show_moving)
+        self.plot.peakBoxWaiting.connect(self.show_box_waiting)
+        self.plot.peakBoxDrawn.connect(lambda _p, inside: self.adapt(inside))
+        self.plot.peaksRight.connect(lambda _p, n: self.is_right(n))
         self.plot.mapsDrawn.connect(self._show_map_settings)
 
         self.scale = _dspin(1e-6, 1e9, 1.0, 0.1, 3)
@@ -809,7 +876,8 @@ class PeaksPanel(QWidget):
     def _do_without_model(self) -> None:
         self.method.blockSignals(True)
         self.method.setCurrentIndex(self.method.findData(
-            self.session.method if self.session is not None else MR_AI))
+            self.session.method if self.session is not None
+            and self.session.method != FROM_LIST else MR_AI))
         self.method.blockSignals(False)
 
     def _may_restart(self) -> bool:
@@ -913,6 +981,61 @@ class PeaksPanel(QWidget):
                 self.session.unsaved = False
             self.load(self._path, again=True)      # it may have been reprocessed
 
+    # ------------------------------------------------- start from a peak list
+
+    def _fill_from_menu(self) -> None:
+        self.from_menu.clear()
+        for path, was in self._kept.items():
+            if path != self._path and was.spectrum.ndim == self.spectrum.ndim:
+                count = len(was.session.peaks().peaks)
+                self.from_menu.addAction(
+                    f"{was.spectrum.name} as it is here ({count} peaks)",
+                    lambda path=path: self.start_from(path))
+        self.from_menu.addSeparator()
+        folder = split_procno(self._path)[0].parent
+        for file in lists_in(folder)[:MOST_OFFERED]:
+            self.from_menu.addAction(file.name, lambda file=file: self.start_from(file))
+        self.from_menu.addSeparator()
+        self.from_menu.addAction("Another file\u2026", self._choose_list)
+
+    def _choose_list(self) -> None:                               # pragma: no cover
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Peak list to start from",
+            str(self._last_dir or Path.home()), READABLE)
+        if name:
+            self.start_from(Path(name))
+
+    def start_from(self, source: Path) -> None:
+        """Go on with the peaks of a saved list, or of a spectrum open here."""
+        if self.spectrum is None or self._closing or not self._may_restart():
+            return
+        spectrum, settings, path = self.spectrum, self.settings(), self._path
+        other = self._kept.get(source) if source != path else None
+        taken = other.session.peaks() if other is not None else None
+        self.error = ""
+
+        def work(_report):
+            peaks = taken
+            try:
+                if peaks is None:
+                    peaks = read_peak_list(source, spectrum.axes)
+                    check_inside(peaks, spectrum.axes, source.name)
+                session = start_from(spectrum, peaks, settings)
+            except PeakListError as exc:
+                raise PeakError(str(exc)) from exc
+            own = taken is None and belongs(source.stem, peaks.spectrum, path)
+            if own:
+                session.point = peaks.point
+            return session, None if own else peaks.point
+        self._start(work, self._on_started_from)
+        self.summary.setText(f"{spectrum.name}: reading the list\u2026")
+
+    def _on_started_from(self, result) -> None:
+        session, before = result
+        if before is not None:
+            self._last_point = before              # the next one is suggested at Save
+        self._on_picked(session)
+
     # ------------------------------------------------------------ the choice
 
     def _settings_changed(self, *_args) -> None:
@@ -969,7 +1092,7 @@ class PeaksPanel(QWidget):
         chosen = self.selected()
         peaks = self.session.peaks() if self.session is not None else PeakList(())
         self.table.selectionModel().blockSignals(True)
-        self.model.set_peaks(peaks)
+        self.model.set_peaks(peaks, self.session.check if self.session else None)
         self.select(chosen)
         self.table.selectionModel().blockSignals(False)
         self._draw_peaks()
@@ -1026,7 +1149,9 @@ class PeaksPanel(QWidget):
                          [beside(p) for p in found], other, [p.ppm for p in found],
                          self.session.candidates.points[maybe] if len(maybe) else None,
                          [f"{self.session.scores[i]:.2f}" if scored else ""
-                          for i in maybe])
+                          for i in maybe],
+                         np.array([p.ident in self.session.check for p in found],
+                                  dtype=bool))
 
     def add_at_point(self, f1: float, f2: float) -> None:
         """Add a peak where HelSpin's plot was clicked."""
@@ -1054,6 +1179,47 @@ class PeaksPanel(QWidget):
         self.hint.setText(f"{len(moved)} of {len(chosen)} moved to the nearest top; the "
                           "others are on one or have none free nearby."
                           if len(moved) < len(chosen) else HINT)
+
+    def adapt(self, idents) -> None:
+        """Put these peaks on the tops near them, as one step."""
+        if self.session is None or self._job is not None:
+            return
+        idents = set(idents)
+        if not idents:
+            self.hint.setText("No peak there to adapt.")
+            return
+        try:
+            count = self.session.adapt(idents, self.reach.value())
+        except PeakError as exc:
+            self.hint.setText(str(exc))
+            return
+        self._show_list()
+        self.select(())
+        self.hint.setText(
+            f"Adapted {len(idents)}: {count['moved']} moved, {count['gone']} left where "
+            f"they were for want of a top of their own, {count['check']} to check "
+            "(violet diamonds). Undo takes it all back.")
+
+    def is_right(self, ident: int) -> None:
+        """One peak, or the selected ones for 0, needs no more checking."""
+        if self.session is not None:
+            self.session.looked_at({ident} if ident else self.selected())
+            self._show_list()
+
+    def show_next_check(self) -> None:
+        """Select the next marked peak, and bring it into view."""
+        if self.session is None or not self.session.check:
+            return
+        marked, now = sorted(self.session.check), max(self.selected(), default=0)
+        ident = next((i for i in marked if i > now), marked[0])
+        self.select({ident})
+        self._go_to(next(p for p in self.model.rows if p.ident == ident))
+
+    def show_box_waiting(self, on: bool) -> None:
+        self.hint.setText("Drag a box around the peaks to adapt.  Esc: not now."
+                          if on else HINT)
+        self.hint.setStyleSheet("color: #B25000; font-weight: bold" if on
+                                else "color: gray")
 
     def show_moving(self, ident: int) -> None:
         self.hint.setText(f"Click where peak {ident} belongs.  Esc: leave it where it is."
@@ -1103,6 +1269,16 @@ class PeaksPanel(QWidget):
         self.progress.setVisible(picking)
         self.btn_remove.setEnabled(s is not None and bool(self.selected()))
         self.btn_top.setEnabled(s is not None and bool(self.selected()))
+        ready = s is not None and not working and bool(self.model.rows)
+        self.btn_region.setEnabled(ready and s.spectrum.ndim == 2)
+        self.btn_adapt_all.setEnabled(ready)
+        self.btn_adapt_chosen.setEnabled(ready and bool(self.selected()))
+        self.btn_from.setEnabled(self.spectrum is not None)
+        marked = len(s.check) if s is not None else 0
+        for w in (self.btn_next, self.btn_right):
+            w.setVisible(bool(marked))
+        self.btn_next.setText(f"Next to check ({marked})")
+        self.btn_right.setEnabled(bool(marked and self.selected() & s.check.keys()))
         self.btn_undo.setEnabled(s is not None and s.can_undo)
         self.btn_save.setEnabled(s is not None and bool(self.model.rows))
         self.btn_compare.setEnabled(s is not None)
@@ -1128,13 +1304,16 @@ class PeaksPanel(QWidget):
             if s.corrections:
                 text += f", {s.corrections} corrected by hand"
             self.summary.setText(text)
-            if s.settings.min_snr < s.floor:
+            if s.settings.min_snr < s.floor and s.method != FROM_LIST:
                 notes.append(f"Peaks lower than {s.floor:g} times the noise were not "
                              "looked for. Press Pick peaks to search lower."
                              if s.method != MR_AI else
                              f"MR-Ai looks only at heights above {s.floor:g} times "
                              "the noise.")
-            if s.left_out:
+            if s.method == FROM_LIST:
+                notes.append("From a peak list, not picked here. Adapt moves its peaks "
+                             "to the tops of this spectrum; Pick peaks starts over.")
+            elif s.left_out:
                 notes.append(f"ARTINA judged the {len(s.candidates.at)} strongest "
                              f"maxima; {s.left_out} weaker ones were left out.")
             if s.method == ARTINA and s.spectrum.ndim == 2:
@@ -1189,10 +1368,15 @@ class PeaksPanel(QWidget):
         if (self.spectrum is None or self.spectrum.ndim != 2
                 or index.column() == self.model.columnCount() - 1):
             return
-        peak = self.model.rows[index.row()].ppm
+        self._go_to(self.model.rows[index.row()])
+
+    def _go_to(self, peak) -> None:
+        if self.spectrum is None or self.spectrum.ndim != 2:
+            return
         view, wide = self.plot.map_view(), (self.plot.f2_bounds(), self.plot.f1_bounds())
         new = []
-        for centre, (a, b), (high, low) in zip(reversed(peak), view, wide, strict=True):
+        for centre, (a, b), (high, low) in zip(reversed(peak.ppm), view, wide,
+                                               strict=True):
             half = min(abs(a - b), (high - low) / 5) / 2
             new.append((centre + half, centre - half))
         self.plot.set_map_view(*new)
@@ -1210,7 +1394,9 @@ class PeaksPanel(QWidget):
         path = Path(path)
         by_suffix = {suffix: write for suffix, write in WRITERS.values()}
         write = by_suffix.get(path.suffix.lower())
-        if write is None:
+        if kind in WRITERS and WRITERS[kind][0] == path.suffix.lower():
+            write = WRITERS[kind][1]               # two kinds end in .xml
+        elif write is None:
             suffix, write = WRITERS[kind or next(iter(WRITERS))]
             path = path.with_name(path.name + suffix)
         try:
@@ -1232,11 +1418,25 @@ class PeaksPanel(QWidget):
             last = self._last_point             # saved in another sample's folder
         suggested = own or Point(last.number + 1 if last else 1, None,
                                  last.protein if last else None, self.spectrum.kelvin)
-        return SaveListDialog(self._stem(), suggested, bool(own or last), self)
+        return SaveListDialog(self._stem(), suggested, bool(own or last), self,
+                              procno_folder(self._path) is not None)
 
     def _save_list(self) -> None:                                 # pragma: no cover
         ask = self.save_dialog()
         if not ask.exec():
+            return
+        if ask.for_bruker:
+            there = foreign_list(self._path)
+            if there and QMessageBox.question(
+                    self, "Peaks", f"{there}\n\nalready holds a peak list that is not "
+                    "HelSpin's. Put this one in its place? The old one stays there "
+                    "under another name.") != QMessageBox.Yes:
+                return
+            self.session.point = ask.point()
+            try:
+                self.save_for_bruker()
+            except PeakListError as exc:
+                QMessageBox.warning(self, "Peaks", str(exc))
             return
         name, kind = QFileDialog.getSaveFileName(
             self, "Save peak list",
@@ -1260,9 +1460,30 @@ class PeaksPanel(QWidget):
             QMessageBox.warning(self, "Peaks", str(exc))
             return
         self.note.setVisible(True)
-        self.note.setText(f"Saved {written}" + (
+        self.note.setText(f"Saved {written}" + self._still_to_check() + (
             ". Sparky lists have no place for number, concentrations and temperature."
             if self.session.point and written.suffix == ".list" else ""))
+
+    def _still_to_check(self) -> str:
+        n = len(self.session.check)
+        return (f". {n} peak{'s are' if n > 1 else ' is'} still marked to check; the "
+                "file does not say which") if n else ""
+
+    def save_for_bruker(self) -> Path:
+        """peaklist.xml in the spectrum's folder, for Dynamics Center."""
+        peaks = self.session.peaks()
+        file, kept = save_for_bruker(self._path, to_dynamics(peaks))
+        self.session.unsaved = False
+        named = sum(bool(p.label) for p in peaks.peaks)
+        text = f"Saved {file} for Dynamics Center and TopSpin" + self._still_to_check()
+        if kept is not None:
+            text += f". The list that was there is now {kept.name}"
+        if named < len(peaks.peaks):
+            text += (f". {len(peaks.peaks) - named} peaks have no label; Dynamics Center "
+                     "needs one with the residue, such as G10")
+        self.note.setVisible(True)
+        self.note.setText(text + ".")
+        return file
 
     def compare(self, path) -> None:
         """Show another list of this spectrum beside the picked peaks."""

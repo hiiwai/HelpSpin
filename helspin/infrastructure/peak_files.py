@@ -65,6 +65,52 @@ def _lists_in(folder: Path) -> list[tuple[float, Path]]:
     return found
 
 
+def lists_in(folder: Path) -> list[Path]:
+    """The peak lists lying in a folder, by name."""
+    return sorted(file for _, file in _lists_in(folder))
+
+
+def procno_folder(spectrum) -> Path | None:
+    """Where TopSpin and Dynamics Center look for peaklist.xml."""
+    expno, procno = split_procno(spectrum)
+    folder = expno / "pdata" / str(procno)
+    return folder if folder.is_dir() else None
+
+
+def foreign_list(spectrum) -> Path | None:
+    """The peaklist.xml of a spectrum when it is not as HelSpin wrote it."""
+    folder = procno_folder(spectrum)
+    file = folder / "peaklist.xml" if folder is not None else None
+    if file is None or not file.exists():
+        return None
+    try:
+        text = file.read_text(encoding="utf-8", errors="replace")[:3000]
+    except OSError:
+        return file
+    changed = re.search(r'<PeakList modified="([^"]*)"', text)
+    made = re.search(r'creator="HelSpin" date="([^"]*)"', text)
+    return None if made and changed and made[1] == changed[1] else file
+
+
+def save_for_bruker(spectrum, text: str) -> tuple[Path, Path | None]:
+    """Write peaklist.xml beside the spectrum. Another program's list that was
+    there is kept under another name; returns (file, that other file)."""
+    folder = procno_folder(spectrum)
+    if folder is None:
+        raise PeakListError("only a Bruker spectrum has a place for peaklist.xml")
+    file, kept = folder / "peaklist.xml", None
+    try:
+        if foreign_list(spectrum):
+            n = 1
+            while (kept := folder / f"peaklist_before_helspin_{n}.xml").exists():
+                n += 1
+            file.rename(kept)
+        file.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise PeakListError(f"could not write {file}: {exc}") from exc
+    return file, kept
+
+
 def saved_lists(path, shape: Sequence[int], known: Iterable[Path] = ()
                 ) -> tuple[tuple[PpmAxis, ...], list[tuple[Path, PeakList]]]:
     """A plotted Bruker 2D's axes and saved lists, newest first.

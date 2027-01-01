@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.10.3
+Version 0.10.4
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -917,6 +917,39 @@ number or label. Peaks are corrected only in this window:
 
 A 3D is listed in the table and not drawn.
 
+#### Adapt: take a list to the next titration point
+
+Some peaks move far in a titration and others not at all. Instead of picking every
+point anew, carry the list along, with the same numbers and labels:
+
+1. Open the next spectrum in PP and press **Start from list…**. It offers the
+   spectra open in PP, the lists in the sample's folder, and any other file.
+2. Press **Adapt: Region…**, or right-click and **Adapt region…**, and drag a box
+   around some peaks. Each goes to the peak top near it. **Selected** and **All** do
+   the same for the selected peaks or for every peak.
+3. Look at the peaks marked with a violet diamond: **Next to check** shows one
+   after the other, and the table says why (From column). Correct them with mp, np
+   or Ctrl/Cmd and drag, or press **Right as it is**.
+4. **Save list…** suggests the next number. Go on with the next spectrum.
+
+![Adapt in the PP window](docs/img/pp_adapt.png)
+
+- The peaks are placed together, so two never land on one top, and a peak does not
+  take the one its neighbour needs.
+- **up to** is how far a peak may go, in ppm of 1H. 15N counts 0.14 times and 13C
+  0.25 times as much: 0.10 allows 0.7 ppm in 15N.
+- Tops lower than **Height / noise** do not count.
+- A peak stays where it is, and is marked, when there is no top in reach (it may
+  have broadened away) or when another peak took the top. Also marked: a long move,
+  a much weaker top, and a place where another top is as close.
+- One **Undo** takes back the whole step.
+
+Check crowded places even without a mark. On a made-up titration of a real HSQC
+(five steps, a third of the peaks moving 0.05 ppm on average) 92 of 100 peaks
+ended in the right place, and about 1 in 100 was wrong without a mark. Most of the
+others had run into another peak, so there was no top of their own.
+Small concentration steps help.
+
 **Save list…** writes the peaks shown, for CYANA / XEASY (`.peaks`), Sparky
 (`.list`), TopSpin (`.xml`), as a table (`.csv`) or as HelSpin's own file
 (`.json`). The Bruker pulse program, nuclei and field are written too, except in
@@ -935,7 +968,19 @@ begins with comment lines:
 ```
 
 Peaks are unassigned; a typed label is written as a comment or an
-annotation. To compare lists, use Peak lists in the main window. For a 3D, or a
+annotation. 
+
+**For Bruker Dynamics Center**, press **For Dynamics Center** in the Save list
+dialog. This writes `peaklist.xml` into the spectrum's own folder (`pdata/1`), where
+Dynamics Center finds it with "use peak list at spectrum". For another spectrum,
+such as a pseudo-3D T1 or T2 series, choose "use any other peak list" there and give
+this file. HelSpin asks before it replaces a list of TopSpin or Dynamics Center, and keeps
+the old one as `peaklist_before_helspin_1.xml`. Dynamics Center needs residues for
+its plots: a label such as `G10` is written as it expects, `10GlyN/10GlyH` (in
+15N-1H spectra). Atoms can be given too: `W43NE1-HE1`. Peaks without a label stay unnamed.
+To save elsewhere, use **Save as…** with the type "Bruker Dynamics Center".
+
+To compare lists, use Peak lists in the main window. For a 3D, or a
 spectrum that is not on the main plot, **Compare…** here counts what agrees with
 another `.peaks` or `.json` list, and shows it on a 2D as green squares.
 

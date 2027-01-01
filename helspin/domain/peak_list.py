@@ -16,13 +16,15 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import asdict, astuple, dataclass, field
+from dataclasses import asdict, astuple, dataclass, field, replace
+from datetime import datetime
 from pathlib import PureWindowsPath
 from xml.sax.saxutils import escape, quoteattr
 
 from .paths import dataset_name, split_procno
 
 AUTO, HAND = "auto", "hand"
+LIST, ADAPTED = "list", "adapted"      # from another list; then put on a top here
 
 
 class PeakListError(ValueError):
@@ -315,20 +317,74 @@ def to_csv(peaks: PeakList) -> str:
     return out.getvalue()
 
 
+THREE = {"A": "Ala", "R": "Arg", "N": "Asn", "D": "Asp", "C": "Cys", "Q": "Gln",
+         "E": "Glu", "G": "Gly", "H": "His", "I": "Ile", "L": "Leu", "K": "Lys",
+         "M": "Met", "F": "Phe", "P": "Pro", "S": "Ser", "T": "Thr", "W": "Trp",
+         "Y": "Tyr", "V": "Val"}
+_RESIDUE = re.compile(r"(?P<name>[A-Za-z]{3}|[A-Za-z])(?P<number>\d+)$")
+_ATOMS = re.compile(r"(?P<residue>(?:[A-Za-z]{3}|[A-Z])\d+)"
+                    r"(?P<first>[NCH][A-Z]?\d*)\s*[-/]\s*(?P<second>[NCH][A-Z]?\d*)$")
+
+
+def annotation(label: str, nuclei: Sequence[str]) -> str:
+    """A label as Dynamics Center writes assignments: "10GlyN/10GlyH".
+
+    Residue number, name, atom for each dimension, F1 first (its manual,
+    version 007, page 168). "G10" in a 15N-1H spectrum is taken as the amide;
+    what is not understood stays as it is.
+    """
+    text = label.strip()
+    atoms = _ATOMS.match(text)
+    residue = _RESIDUE.match(atoms["residue"] if atoms else text)
+    if residue is None or len(nuclei) != 2:
+        return text
+    name = residue["name"].capitalize()
+    name = THREE.get(name, name)
+    if name not in THREE.values():
+        return text
+    if atoms:
+        pair = [atoms["first"], atoms["second"]]
+        if [a[0] for a in pair] == [n.lstrip("0123456789") for n in reversed(nuclei)]:
+            pair.reverse()                       # typed with the direct dimension first
+        pair = ["H" if a == "HN" else a for a in pair]
+    elif tuple(nuclei) == ("15N", "1H"):
+        pair = ["N", "H"]
+    else:
+        return text
+    return "/".join(f"{residue['number']}{name}{atom}" for atom in pair)
+
+
+def to_dynamics(peaks: PeakList) -> str:
+    """The same file, with the labels as Dynamics Center reads assignments."""
+    return to_topspin(replace(peaks, peaks=[
+        replace(p, label=annotation(p.label, peaks.nuclei)) for p in peaks.peaks]))
+
+
 def to_topspin(peaks: PeakList) -> str:
-    """peaklist.xml, which TopSpin reads from a procno folder."""
+    """peaklist.xml, which TopSpin and Dynamics Center read from a procno folder.
+
+    A peak without a label gets no annotation: Dynamics Center would take its
+    list number for a residue number.
+    """
     n = peaks.ndim
     details = "; ".join(filter(None, (
         peaks.experiment(), peaks.point.header() if peaks.point else "")))
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<PeakList>", f"  <PeakList{n}D>",
-             f'    <PeakList{n}DHeader creator="HelSpin" '
-             f"source={quoteattr(peaks.spectrum)}>",
+    now = datetime.now().isoformat(timespec="seconds")
+    about = {"creator": "HelSpin", "date": now}
+    if peaks.spectrum:
+        expno, procno = split_procno(peaks.spectrum)
+        about |= {"expNo": expno.name, "name": expno.parent.name,
+                  "procNo": str(procno)} if expno.name.isdecimal() else {}
+        about["source"] = peaks.spectrum
+    header = " ".join(f"{name}={quoteattr(value)}" for name, value in about.items())
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', f'<PeakList modified="{now}">',
+             f"  <PeakList{n}D>", f"    <PeakList{n}DHeader {header}>",
              f"      <PeakPickDetails>{escape(details)}</PeakPickDetails>",
              f"    </PeakList{n}DHeader>"]
     for p in peaks.peaks:
         at = " ".join(f'F{i + 1}="{x:.5f}"' for i, x in enumerate(p.ppm))
         note = f" annotation={quoteattr(p.label)}" if p.label else ""
-        lines.append(f'    <Peak{n}D {at}{note} intensity="{p.height:.6g}" type="0"/>')
+        lines.append(f'    <Peak{n}D {at}{note} intensity="{p.height:.2f}" type="0"/>')
     lines += [f"  </PeakList{n}D>", "</PeakList>"]
     return "\n".join(lines) + "\n"
 
@@ -338,6 +394,7 @@ WRITERS = {
     "Sparky (*.list)": (".list", to_sparky),
     "CSV table (*.csv)": (".csv", to_csv),
     "TopSpin (*.xml)": (".xml", to_topspin),
+    "Bruker Dynamics Center (*.xml)": (".xml", to_dynamics),
     "HelSpin (*.json)": (".json", to_json),
 }
 

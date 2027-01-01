@@ -19,7 +19,16 @@ from typing import Any
 import numpy as np
 
 from ..domain import artina_net
-from ..domain.peak_list import AUTO, HAND, Peak, PeakList, Point
+from ..domain.peak_list import (
+    ADAPTED,
+    AUTO,
+    HAND,
+    LIST,
+    Peak,
+    PeakList,
+    PeakListError,
+    Point,
+)
 from ..domain.peak_ranker import Ranker, automatic_cut
 from ..domain.peaks import (
     FEATURES,
@@ -31,12 +40,16 @@ from ..domain.peaks import (
     refine,
     typical_widths,
 )
+from .peak_adapt import SAME_TOP, adapt, height_ratio, weights
 
+MOST_TOPS = 6000
 RESOURCES = Path(__file__).resolve().parent.parent / "resources" / "mrai"
 MIN_SNR = 4.0                 # MR-Ai looks at nothing lower
 USUAL_SNR = 5.0
 MR_AI, ARTINA, DEEP, SIMPLE = "mrai", "artina", "deep", "simple"
-NAMES = {MR_AI: "MR-Ai", ARTINA: "ARTINA", DEEP: "DEEP Picker", SIMPLE: "All maxima"}
+FROM_LIST = "list"            # started from a peak list, nothing picked
+NAMES = {MR_AI: "MR-Ai", ARTINA: "ARTINA", DEEP: "DEEP Picker", SIMPLE: "All maxima",
+         FROM_LIST: "From a list"}
 JUDGED = (MR_AI, ARTINA, DEEP)      # methods that give every candidate a score
 TOP_WIDTHS = 3.0              # np looks for a top no further away than this
 SNAP_WIDTHS = 0.75            # a click this close to a candidate means it
@@ -95,6 +108,10 @@ class Session:
     given: np.ndarray | None = None
     left_out: int = 0                         # weaker maxima that were not judged
     point: Point | None = None                # its place in a series, once saved so
+    adapted: set[int] = field(default_factory=set)     # of moved: not by hand
+    check: dict[int, str] = field(default_factory=dict)     # peak: why to look at it
+    # signed heights the peaks came with, in the spectrum of their list
+    heights: dict[int, float] = field(default_factory=dict)
     _history: list[Any] = field(default_factory=list)
     _added_ident: int = 0
 
@@ -179,7 +196,8 @@ class Session:
         for p in self.added:
             p.label = self.labels.get(p.ident, "")
             found.append(p)
-        found = [replace(p, ppm=self.moved[p.ident], origin=HAND,
+        found = [replace(p, ppm=self.moved[p.ident],
+                         origin=ADAPTED if p.ident in self.adapted else HAND,
                          height=self._height(self.moved[p.ident]))
                  if p.ident in self.moved else p for p in found]
         return PeakList(tuple(a.nucleus for a in self.spectrum.axes), found,
@@ -192,13 +210,14 @@ class Session:
     def _remember(self) -> None:
         self.unsaved = True
         self._history.append((set(self.removed), set(self.kept), list(self.added),
-                              dict(self.labels), dict(self.moved)))
+                              dict(self.labels), dict(self.moved),
+                              set(self.adapted), dict(self.check)))
 
     def undo(self) -> bool:
         if not self._history:
             return False
         (self.removed, self.kept, self.added, self.labels,
-         self.moved) = self._history.pop()
+         self.moved, self.adapted, self.check) = self._history.pop()
         self.unsaved = True
         return True
 
@@ -208,13 +227,15 @@ class Session:
 
     @property
     def corrections(self) -> int:
-        by_hand = {i + 1 for i in self.kept} | {p.ident for p in self.added}
-        return len(self.removed) + len(by_hand | set(self.moved))
+        by_hand = ({i + 1 for i in self.kept} | set(self.moved)
+                   | {p.ident for p in self.added if p.origin == HAND})
+        return len(self.removed) + len(by_hand - self.adapted)
 
     def remove(self, idents: Iterable[int]) -> None:
         self._remember()
         for ident in idents:
             self.moved.pop(ident, None)
+            self.check.pop(ident, None)
             i = ident - 1
             if i < len(self.candidates.at):
                 self.removed.add(i)
@@ -230,9 +251,88 @@ class Session:
     def move(self, ident: int, ppm: Sequence[float]) -> None:
         """Put a peak exactly there; its number and label stay."""
         self._remember()
-        self.moved[ident] = tuple(float(x) for x in ppm)
-        if ident <= len(self.candidates.at):         # stays, whatever the score
-            self.kept.add(ident - 1)
+        self._put({ident: ppm})
+
+    def _put(self, new: dict[int, Sequence[float]]) -> None:
+        for ident, ppm in new.items():
+            self.moved[ident] = tuple(float(x) for x in ppm)
+            self.adapted.discard(ident)
+            self.check.pop(ident, None)                    # somebody looked at it
+            if ident <= len(self.candidates.at):         # stays, whatever the score
+                self.kept.add(ident - 1)
+
+    def looked_at(self, idents: Iterable[int]) -> None:
+        """Right where they are: no longer marked for checking."""
+        done = set(idents) & self.check.keys()
+        if done:
+            self._remember()
+            for ident in done:
+                del self.check[ident]
+
+    def adapt(self, idents: Iterable[int], reach: float) -> dict[str, int]:
+        """Put these peaks on tops within ``reach`` (ppm of 1H), all at once.
+
+        One undo step. Returns how many were "moved", left "gone" and are to
+        "check" (the gone ones included).
+        """
+        shown = {p.ident: p for p in self.peaks().peaks}
+        mine = [i for i in shown if i in set(idents)]
+        if not mine:
+            return {"moved": 0, "gone": 0, "check": 0}
+        tops, size = self._tops()
+        others = np.array([p.ppm for i, p in shown.items() if i not in set(mine)])
+        if len(others) and len(tops):
+            near = np.linalg.norm((tops[:, None] - others[None]) / self.scale, axis=2)
+            free = near.min(axis=1) > SAME_TOP
+            tops, size = tops[free], size[free]
+        at = np.array([shown[i].ppm for i in mine])
+        known = np.array([self._came_with(i) for i in mine])
+        nuclei = [a.nucleus for a in self.spectrum.axes]
+        if self.settings.signs == "positive" and not (known < 0).any():
+            tops, size = tops[size > 0], size[size > 0]
+        ratio = height_ratio(at, known, tops, size, self.scale)
+        answer = adapt(at, known, tops, size, reach, weights(nuclei), self.scale, ratio)
+        self._remember()
+        count = {"moved": 0, "gone": 0, "check": 0}
+        for ident, place, (top, why) in zip(mine, at, answer, strict=True):
+            self.check.pop(ident, None)
+            if top >= 0:
+                if (np.abs(tops[top] - place) > 0.05 * self.scale).any():
+                    count["moved"] += 1
+                # one put there by hand and already on its top stays "by hand"
+                if ident not in self.moved or (tops[top] != place).any():
+                    self._put({ident: tops[top]})
+                    self.adapted.add(ident)
+            else:
+                count["gone"] += 1
+            if why:
+                self.check[ident] = why
+                count["check"] += 1
+        return count
+
+    def _came_with(self, ident: int) -> float:
+        if ident in self.heights:
+            return self.heights[ident]
+        if ident <= len(self.candidates.at):
+            return float(self.candidates.heights[ident - 1])
+        return math.nan
+
+    def _tops(self) -> tuple[np.ndarray, np.ndarray]:
+        """(ppm, signed height) of every top above the least height / noise."""
+        data = self.spectrum.data
+        at = local_maxima(np.abs(data), max(2.0, self.settings.min_snr) * self.noise)
+        if len(at) > MOST_TOPS:
+            raise PeakError(f"{len(at)} tops: raise Height / noise first")
+        fine = refine(np.abs(data), at) if len(at) else np.zeros((0, data.ndim))
+        tops = np.column_stack([a.ppm(fine[:, d])
+                                for d, a in enumerate(self.spectrum.axes)])
+        size = data[tuple(at.T)]
+        # a ripple on a peak's side is no top of its own
+        keep = np.ones(len(at), dtype=bool)
+        for i in range(len(at)):
+            beside = np.linalg.norm((tops - tops[i]) / self.scale, axis=1) < SNAP_WIDTHS
+            keep[i] = abs(size[i]) >= np.abs(size[beside]).max()
+        return tops[keep], size[keep]
 
     def to_top(self, idents: Iterable[int]) -> list[int]:
         """np: put peaks on the nearest top; returns those that changed place.
@@ -250,15 +350,14 @@ class Session:
                 new[ident] = shown[ident] = top
         if new:
             self._remember()
-            for ident, top in new.items():
-                self.moved[ident] = tuple(float(x) for x in top)
-                if ident <= len(self.candidates.at):
-                    self.kept.add(ident - 1)
+            self._put(new)
         return list(new)
 
     def _is_negative(self, ident: int, ppm: Sequence[float]) -> bool:
         if ident <= len(self.candidates.at):       # wherever it has been moved to
             return bool(self.candidates.heights[ident - 1] < 0)
+        if ident in self.heights:
+            return self.heights[ident] < 0
         return self._height(ppm) < -self.floor * self.noise
 
     def _nearest_top(self, ppm: np.ndarray, others: np.ndarray,
@@ -368,6 +467,25 @@ class Session:
                     (self._ppm[i] - ppm) / self.scale) > SNAP_WIDTHS / 2:
                 judged[i] = False
         return self.candidates.features[judged], self.shown()[judged]
+
+
+def start_from(spectrum: Any, peaks: PeakList, settings: Settings) -> Session:
+    """A list, of this spectrum or of another one of the series, to go on with:
+    same numbers and labels, at the places it gives."""
+    if peaks.ndim != spectrum.data.ndim:
+        raise PeakListError(f"a {peaks.ndim}D peak list cannot be used on a "
+                            f"{spectrum.data.ndim}D")
+    found = _simple_candidates(spectrum.data, settings)        # for noise and widths
+    none = replace(found, **{name: getattr(found, name)[:0] for name in
+                             ("points", "at", "heights", "probability", "features")})
+    session = Session(spectrum, none, settings, None, FROM_LIST,
+                      max(2.0, settings.min_snr))
+    session.added = [replace(p, height=session._height(p.ppm), origin=LIST)
+                     for p in peaks.peaks]
+    session.labels = {p.ident: p.label for p in peaks.peaks if p.label}
+    session.heights = {p.ident: p.height for p in peaks.peaks if p.height}
+    session._added_ident = peaks.next_ident()
+    return session
 
 
 def start(spectrum: Any, settings: Settings, ranker: Ranker | None = None,
@@ -482,4 +600,5 @@ def _simple_candidates(data: np.ndarray, settings: Settings) -> Candidates:
                       noise=noise, widths=typical_widths(data, at))
 
 
-__all__ = ["ARTINA", "DEEP", "JUDGED", "MR_AI", "SIMPLE", "Session", "Settings", "start"]
+__all__ = ["ARTINA", "DEEP", "JUDGED", "MR_AI", "SIMPLE", "Session", "Settings",
+           "start", "start_from"]

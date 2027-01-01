@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.4 - 2027-01-01 (not published until confirmed)
+
+### Added: Adapt, for titrations
+
+Asked for: "adapt peak and select region, which will adapt peak list to nearest
+peak top ... useful for titration as some peaks move more and some are not move".
+
+- **Start from list…** in the PP window goes on with the list of another spectrum,
+  or with a saved one, with the same numbers and labels.
+- **Adapt** moves the peaks in a dragged box, the selected ones or all of them to
+  the peak tops near them. No two land on one top. How far they may go is set
+  beside it, and one Undo takes back the whole step.
+- Peaks without a top in reach stay. They and doubtful moves are marked with a
+  violet diamond; **Next to check** goes through them.
+
+### Added: save for Bruker Dynamics Center
+
+- **For Dynamics Center** in the Save list dialog writes `peaklist.xml` into the
+  spectrum's folder, with labels as Dynamics Center reads assignments
+  (`G10` becomes `10GlyN/10GlyH`). A list of another program there is kept.
+  Written after its manual (version 007); not yet tried in Dynamics Center itself.
+- TopSpin lists carry experiment, sample, procno and date, as TopSpin's own do.
+
 ## 0.10.3 - 2027-01-01 (not published until confirmed)
 
 Three earlier states of this were called 0.10.0, 0.10.0 build 2 and build 3. From

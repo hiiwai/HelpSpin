@@ -1297,8 +1297,8 @@ conc, or temp parameters". The steps are a proposal, **not confirmed by Hideo**:
 
 1. A table of the series from the points already in the lists: number, spectrum,
    ligand, protein, temperature; missing values typed in.
-2. Follow each peak from point to point, same number throughout; doubtful and
-   lost ones are shown to be corrected, not guessed.
+2. Follow each peak from point to point, same number throughout: **built in
+   0.10.4** as Start from list + Adapt, see below.
 3. CSP per peak, sqrt(dH² + (a·dN)²), a = 0.14 for 15N to be agreed; bar plot.
 4. Kd with its error from the quadratic (ligand depletion) equation, per peak and
    shared, with the protein concentration of each point; a warning when the
@@ -1308,6 +1308,26 @@ conc, or temp parameters". The steps are a proposal, **not confirmed by Hideo**:
 Needed first: one real titration of Hideo's, best with a known Kd. Beware: the plot
 axis and the lists differ by up to a point (SW over SI - 1 against SI), so take
 CSP from the lists only.
+
+### Start from list and Adapt (0.10.4)
+
+- `start_from()` makes a `Session` with method `FROM_LIST`: no candidates, the
+  list's peaks in `added` with their own numbers. `heights` keeps the heights
+  they came with (sign and size), `check` why a peak is marked; both `adapted` and
+  `check` are in the undo history.
+- `services/peak_adapt.py` is the calculation: least total cost over all peaks
+  (scipy `linear_sum_assignment`), cost = (CSP distance / reach)² + a part for an
+  unlike height; staying put costs `NEARER` * the nearest top + `PUSHED`. The
+  constants are my picks from simulations: positions of the 1T0Y HSQC list, five
+  steps, 35 % of the peaks moving (mean 0.05 or 0.12 ppm), 5 % broadening away. At
+  0.05: 32 of 404 wrong, 19 of them without a top of their own, 27 marked, and 42
+  marked though right. At 0.12: 57 wrong, 49 marked. **Not tried on a real titration.**
+- The box is `SpectrumCanvas.want_peak_box()`; it uses the zoom band but never zooms.
+- **Dynamics Center** (`to_dynamics`, `save_for_bruker`): its manual, version 007,
+  pages 101, 102, 168, 169: same xml as TopSpin, `peaklist.xml` beside the 2rr, or
+  any file under "use any other peak list"; annotation 8LeuN/8LeuH, F1 first. The
+  attributes of the header follow a TopSpin list found in public. Its older XEASY
+  format is not what we write (F1 first, label on the next line): don't offer it.
 
 ### Version numbers
 

@@ -180,6 +180,7 @@ class PeakMarks:
     ppm: list | None = None                # (F1, F2) as the peak list gives them
     doubtful: np.ndarray | None = None     # (k, 2) left out, but only just
     doubtful_names: list | None = None
+    check: np.ndarray | None = None        # (n,) bool: to be looked at
 
 
 @dataclass
@@ -654,6 +655,9 @@ class SpectrumCanvas(QWidget):
     peakUndoWanted = Signal()
     peakMoveWanted = Signal(object, int, float, float)   # path, peak, F1, F2 point
     peakTopWanted = Signal(object, int)            # path, peak (0: the chosen ones)
+    peakBoxDrawn = Signal(object, object)          # path, the peaks inside the box
+    peakBoxWaiting = Signal(bool)                  # the next drag draws that box
+    peaksRight = Signal(object, int)               # path, peak (0: the chosen ones)
     peakMoving = Signal(int)                       # waits for its new place; 0: no more
     peakUnwanted = Signal(object, int)             # path, peak (0: the chosen ones)
 
@@ -785,6 +789,7 @@ class SpectrumCanvas(QWidget):
         self._peak_artists: list = []
         self._context_axes = None
         self._peak_press = None
+        self._peak_box = False                         # the next drag is a box
         self._peak_moving = 0                          # "mp" chosen for this peak
         self._peak_just_moved = False
         self._peak_drag: tuple | None = None           # (peak, axes, offset to pointer)
@@ -2361,7 +2366,7 @@ class SpectrumCanvas(QWidget):
     # ------------------------------------------------------------ peak crosses
 
     PEAK_COLOUR, PEAK_CHOSEN, PEAK_OTHER = "#D62728", "#FF9900", "#1B9E77"
-    PEAK_DOUBTFUL = "#8A8A8A"
+    PEAK_DOUBTFUL, PEAK_CHECK = "#8A8A8A", "#7B3FE4"
     PEAK_PICK_PIXELS = 12
     PEAK_GRAB_PIXELS = 20
 
@@ -2385,6 +2390,7 @@ class SpectrumCanvas(QWidget):
         target = None if path is None else Path(path)
         if target != self._peak_target:
             self.move_peak(0)
+            self.want_peak_box(False)
         self._peak_target = target
         self._refresh_peak_marks()
 
@@ -2472,6 +2478,9 @@ class SpectrumCanvas(QWidget):
                 for (y, x), name in zip(there, marks.doubtful_names or (), strict=False):
                     if name:
                         self._name_peak(ax, name, y, x, self.PEAK_DOUBTFUL)
+            if target and marks.check is not None:
+                put(marks.check, marker="D", markersize=12, markerfacecolor="none",
+                    markeredgewidth=1.4, color=self.PEAK_CHECK, zorder=5.5)
             if target:
                 put(marks.chosen, marker="o", markersize=13, markerfacecolor="none",
                     markeredgewidth=1.8, color=self.PEAK_CHOSEN, zorder=6)
@@ -2540,6 +2549,38 @@ class SpectrumCanvas(QWidget):
         reach = (pixels or self.PEAK_PICK_PIXELS) * ratio
         return marks.idents[i] if far[i] <= reach else 0
 
+    def want_peak_box(self, on: bool = True) -> None:
+        """The next drag draws a box around peaks, whatever the zoom switches say."""
+        if on == self._peak_box:
+            return
+        if on:
+            self.move_peak(0)
+        self._peak_box = on
+        self._cancel_zoom_band()
+        self._canvas.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        if on:
+            self._canvas.setFocus()                    # so that Esc reaches the plot
+        self.peakBoxWaiting.emit(on)
+
+    def _finish_peak_box(self, event) -> None:
+        axes, x0, y0, _rect = self._zoom_band
+        end = self._band_point(event)
+        self._cancel_zoom_band()
+        if end is None or axes not in self._figure.axes:
+            return
+        if min(self._pixel_distance(axes, (x0, y0), end)) < self._click_slop():
+            return                                     # a click: still waiting
+        self.want_peak_box(False)
+        marks = self._peak_marks.get(self._peak_target)
+        if marks is None:
+            return
+        at = self._peak_ppm(self._target_on(axes), marks.points)
+        low, high = np.minimum((y0, x0), end[::-1]), np.maximum((y0, x0), end[::-1])
+        inside = ((at >= low) & (at <= high)).all(axis=1)
+        self.peakBoxDrawn.emit(self._peak_target,
+                               {n for n, yes in zip(marks.idents, inside, strict=True)
+                                if yes})
+
     def move_peak(self, ident: int) -> None:
         """The next click is where this peak goes; 0 gives up."""
         if ident == self._peak_moving:
@@ -2576,7 +2617,8 @@ class SpectrumCanvas(QWidget):
 
     def _on_peak_press(self, event) -> None:
         self._peak_press = None
-        if event.button != 1 or self._target_on(event.inaxes) is None:
+        if (event.button != 1 or self._peak_box
+                or self._target_on(event.inaxes) is None):
             return
         if event.dblclick:
             if not self._peak_just_moved:    # else the first click placed a peak
@@ -2614,6 +2656,7 @@ class SpectrumCanvas(QWidget):
                 self._peak_drag = self._peak_press = None
                 self._clear_crosshair()
             self.move_peak(0)
+            self.want_peak_box(False)
         elif event.key in ("delete", "backspace") and self._peak_target is not None:
             self.peakUnwanted.emit(self._peak_target, 0)
 
@@ -2641,6 +2684,12 @@ class SpectrumCanvas(QWidget):
             else f"np: peak{name} to the nearest top",
             lambda: self.peakTopWanted.emit(self._peak_target, 0 if many else near)
         ).setEnabled(many or bool(near))
+        menu.addAction("Adapt region\u2026 (drag a box)", self.want_peak_box)
+        if marks is not None and marks.check is not None and marks.check.any():
+            menu.addAction(
+                f"Right as it is: {f'{chosen} selected peaks' if many else f'peak{name}'}",
+                lambda: self.peaksRight.emit(self._peak_target, 0 if many else near)
+            ).setEnabled(many or bool(near))
         menu.addAction(f"dp: delete peak{name}", lambda: self.peakUnwanted.emit(
             self._peak_target, near)).setEnabled(bool(near))
         menu.addAction("Undo last peak change", self.peakUndoWanted.emit)
@@ -4465,7 +4514,7 @@ class SpectrumCanvas(QWidget):
             self._canvas.draw_idle()
 
     def _on_mouse_move(self, event) -> None:
-        if self._zoom_mode and self._zoom_band is not None:
+        if (self._zoom_mode or self._peak_box) and self._zoom_band is not None:
             self._update_zoom_band(event)
             return
         # Dragging the selected trace takes precedence over the crosshair.
@@ -4733,7 +4782,13 @@ class SpectrumCanvas(QWidget):
         overlay would be ambiguous about which spectrum is meant, and moving
         one without a clear selection would feel arbitrary.
         """
-        if event.button != 1 or self._take_peak(event):
+        if event.button != 1:
+            return
+        if self._peak_box:
+            if self._target_on(event.inaxes) is not None:
+                self._begin_zoom_band(event)
+            return
+        if self._take_peak(event):
             return
         if self._zoom_mode:
             # In zoom mode the drag draws a box; it must not also move a
@@ -4810,6 +4865,9 @@ class SpectrumCanvas(QWidget):
         self._redraw()
 
     def _on_mouse_release(self, event) -> None:
+        if self._peak_box and self._zoom_band is not None:
+            self._finish_peak_box(event)
+            return
         if self._zoom_mode and self._zoom_band is not None:
             self._finish_zoom_band(event)
             return

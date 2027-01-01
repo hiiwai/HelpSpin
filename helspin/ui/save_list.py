@@ -31,7 +31,8 @@ def to_number(text: str) -> float | None:
 
 
 class SaveListDialog(QDialog):
-    def __init__(self, stem: str, suggested: Point, in_series: bool, parent=None):
+    def __init__(self, stem: str, suggested: Point, in_series: bool, parent=None,
+                 bruker: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Save peak list")
         self._stem = stem
@@ -56,6 +57,15 @@ class SaveListDialog(QDialog):
         self.says.setWordWrap(True)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Save).setText("Save as\u2026")
+        self.for_bruker = False
+        self.bruker = self.buttons.addButton("For Dynamics Center",
+                                             QDialogButtonBox.ActionRole)
+        self.bruker.setToolTip(
+            "Writes peaklist.xml into the spectrum's own pdata folder, where Bruker\n"
+            "Dynamics Center and TopSpin look for it. A list of another program that\n"
+            "is there already is kept under another name.")
+        self.bruker.setVisible(bruker)
+        self.bruker.clicked.connect(self._to_bruker)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -65,6 +75,10 @@ class SaveListDialog(QDialog):
         self.number.valueChanged.connect(self._sync)
         self.series.toggled.connect(self._sync)
         self._sync()
+
+    def _to_bruker(self) -> None:
+        self.for_bruker = True
+        self.accept()
 
     def point(self) -> Point | None:
         """None for a list on its own. ValueError for a value that is none."""
@@ -85,3 +99,4 @@ class SaveListDialog(QDialog):
             text, good = "Concentrations and temperature have to be numbers.", False
         self.says.setText(text)
         self.buttons.button(QDialogButtonBox.Save).setEnabled(good)
+        self.bruker.setEnabled(good)
