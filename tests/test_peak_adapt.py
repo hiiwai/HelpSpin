@@ -46,7 +46,8 @@ def test_what_did_not_move_stays_and_is_not_doubtful():
 
 
 @pytest.mark.parametrize("tops, tall, expected", [
-    ([(120, 8.5)], None, (-1, GONE)),
+    ([(120, 8.5)], None, (-1, f"{GONE}: nearest 0.30 ppm")),
+    ([(120, 8.299)], None, (0, FAR)),                   # the whole reach counts
     ([(120, 8.28)], None, (0, FAR)),
     ([(120, 8.235), (120, 8.16)], None, (0, EITHER)),
     ([(120, 8.2)], [5.0], (0, WEAK)),
@@ -59,6 +60,42 @@ def test_what_has_to_be_checked(tops, tall, expected):
 def test_two_peaks_never_take_one_top():
     answer = _adapt([(120, 8.20), (120, 8.19)], [(120, 8.2)])
     assert answer == [(0, ""), (-1, SHARED)]
+
+
+@pytest.mark.parametrize("far", [0.02, 0.05, 0.084, 0.09, 0.0999])
+@pytest.mark.parametrize("tall", [50.0, 10.0, 400.0])
+def test_a_free_top_within_reach_is_always_taken(far, tall):
+    """From 84 % of the reach on, or 63 % with another height, peaks stayed (0.10.4)."""
+    assert _adapt([(120, 8.2)], [(120, 8.2 + far)], tall=[tall])[0][0] == 0
+
+
+def _further(peaks, tops, tall=None, by_hand=(), reach=0.1):
+    at, to = np.array(peaks, float), np.array(tops, float).reshape(-1, 2)
+    return adapt(at, np.full(len(at), 50.0), to, np.array(tall or [50.0] * len(to)),
+                 reach, WEIGHT, WIDTH, True, by_hand)
+
+
+def test_peaks_pointed_at_look_further_for_a_top_of_like_height():
+    assert _further([(120, 8.2)], [(120, 8.5)]) == [(0, FAR)]
+    assert _further([(120, 8.2)], [(120, 8.4), (120, 8.5)], [8.0, 50.0]) == [(1, FAR)]
+    for tops, tall in (([(120, 8.71)], None), ([(120, 8.4)], [-50.0]),
+                       ([(120, 8.4)], [12.0])):
+        (top, why), = _further([(120, 8.2)], tops, tall)
+        assert top == -1 and why.startswith(GONE)
+    assert _further([(120, 8.2)], []) == [(-1, GONE)]
+
+
+def test_two_looking_further_never_take_one_top():
+    answer = _further([(120, 8.2), (120, 8.22)], [(120, 8.5)])
+    assert sorted(t for t, _ in answer) == [-1, 0] and answer[1][0] == 0
+    answer = _further([(120, 8.2), (120, 8.22)], [(120, 8.5), (120, 8.6)])
+    assert sorted(t for t, _ in answer) == [0, 1]
+
+
+def test_beside_another_peak_only_one_put_there_by_hand_goes_on():
+    peaks, tops = [(120, 8.20), (120, 8.25)], [(120, 8.2), (120, 8.5)]
+    assert _further(peaks, tops) == [(0, ""), (-1, SHARED)]
+    assert _further(peaks, tops, by_hand=[False, True]) == [(0, ""), (1, FAR)]
 
 
 # -- on spectra ---------------------------------------------------------------
@@ -113,11 +150,22 @@ def test_only_those_asked_for_move_and_the_others_keep_their_tops():
     session.move(6, (120.9, 7.42))
     assert session.adapt({6}, 0.1)["gone"] == 1
     session.check.pop(3, None)
-    assert session.check == {6: GONE}
+    assert list(session.check) == [6] and session.check[6].startswith(GONE)
     session.looked_at({6})
     assert not session.check
     session.undo()
-    assert session.check == {6: GONE}
+    assert list(session.check) == [6]
+
+
+def test_heights_are_compared_over_the_whole_list_not_the_box():
+    """Alone in its box, a weak peak was measured against the strongest top: it
+    stayed, or its own top was called much weaker."""
+    places = [(f1, f2 + 0.07, h) for f1, f2, h in PEAKS]       # all of them moved
+    places[0] = (*places[0][:2], 300.0)
+    session = start_from(spectrum_2d(places, seed=3), _list(), Settings())
+    assert session.adapt({24}, 0.1)["gone"] == 0               # the lowest one
+    _right(session, [*PEAKS[:7], places[7]])
+    assert session.check[24] == FAR
 
 
 # -- in the PP window ---------------------------------------------------------
@@ -177,6 +225,65 @@ def test_a_box_adapts_the_peaks_inside_and_does_not_zoom(series, qtbot, zoom):
     _right(panel.session, PEAKS)
 
 
+def _mouse(plot, a, b, keys=Qt.NoModifier):
+    QTest.mousePress(plot, Qt.LeftButton, keys, a)
+    for step in range(1, 4):
+        QTest.mouseMove(plot, a + (b - a) * step / 3)
+        QTest.qWait(1)
+    QTest.mouseRelease(plot, Qt.LeftButton, keys, b)
+
+
+@pytest.mark.parametrize("off", [(0.46, -0.05), (0.34, -0.10), (-2.0, 0.2)])
+@pytest.mark.parametrize("how", ["region", "selected"])
+def test_a_peak_dragged_away_comes_back(series, qtbot, off, how):
+    """Reported on 0.10.5 with a picture: two peaks dragged off their tops, by the
+    first two distances, stayed there. Nothing had to be saved first."""
+    panel, _, _ = series
+    panel.reach.setValue(0.1)
+    (f1, f2), plot = (_moved()[1][:2]), panel.plot._canvas
+    peak = min(panel.model.rows, key=lambda p: abs(p.ppm[0] - f1) + abs(p.ppm[1] - f2))
+    there = peak.ppm
+    _mouse(plot, _place(panel, *there), _place(panel, there[0] + off[0],
+                                               there[1] + off[1]), Qt.ControlModifier)
+
+    def now():
+        return next(p.ppm for p in panel.model.rows if p.ident == peak.ident)
+
+    left = np.array(now()) - there
+    assert left == pytest.approx(off, abs=0.12) and abs(left[1]) > 0.03
+    if how == "region":
+        panel.btn_region.click()
+        _mouse(plot, _place(panel, now()[0] - 1, now()[1] + 0.06),
+               _place(panel, now()[0] + 1, now()[1] - 0.06))
+    else:
+        panel.select({peak.ident})
+        panel.btn_adapt_chosen.click()
+    assert now() == pytest.approx(there, abs=1e-6)
+    assert "1 moved" in panel.hint.text() and "stays" not in panel.hint.text()
+    panel.undo()
+    assert np.array(now()) - there == pytest.approx(left)
+
+
+def test_all_keeps_to_the_reach_and_a_peak_that_stays_is_named(series, qtbot):
+    panel, _, _ = series
+    peak = panel.model.rows[0]
+    panel.session.move(peak.ident, (peak.ppm[0], peak.ppm[1] - 0.2))
+    panel._show_list()
+    panel.btn_adapt_all.click()
+    assert f"Peak {peak.ident} stays: {GONE}: nearest 0.20 ppm." in panel.hint.text()
+    assert "bold" in panel.hint.styleSheet()
+    panel.undo()                                       # no longer true: not said
+    assert "stays" not in panel.hint.text() and "gray" in panel.hint.styleSheet()
+    panel.btn_adapt_all.click()
+    panel.btn_region.click()
+    assert "Drag a box" in panel.hint.text()
+    panel.plot.want_peak_box(False)
+    panel.reach.setValue(0.25)
+    panel.btn_adapt_all.click()
+    assert "stays" not in panel.hint.text() and "gray" in panel.hint.styleSheet()
+    assert panel.model.peaks.peaks and not panel.session.corrections
+
+
 def test_escape_and_a_click_leave_everything(series, qtbot):
     panel, _, file = series
     panel.start_from(file)
@@ -208,7 +315,7 @@ def test_marked_peaks_are_shown_one_after_the_other(series, qtbot):
     panel.btn_right.click()
     assert set(panel.session.check) == {6}
     row = next(r for r, p in enumerate(panel.model.rows) if p.ident == 6)
-    assert panel.model.index(row, 5).data() == f"check: {GONE}"
+    assert panel.model.index(row, 5).data().startswith(f"check: {GONE}: nearest ")
     panel.plot.peaksRight.emit(panel.path, 6)
     assert panel.btn_next.isHidden()
 

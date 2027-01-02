@@ -269,8 +269,12 @@ class Session:
             for ident in done:
                 del self.check[ident]
 
-    def adapt(self, idents: Iterable[int], reach: float) -> dict[str, int]:
+    def adapt(self, idents: Iterable[int], reach: float,
+              further: bool = False) -> dict[str, int]:
         """Put these peaks on tops within ``reach`` (ppm of 1H), all at once.
+
+        ``further``: peaks that were pointed at. One with no top in reach looks
+        further away, see ``peak_adapt``.
 
         One undo step. Returns how many were "moved", left "gone" and are to
         "check" (the gone ones included).
@@ -280,18 +284,25 @@ class Session:
         if not mine:
             return {"moved": 0, "gone": 0, "check": 0}
         tops, size = self._tops()
+        # From the whole list: a few peaks in a box, moved all of them, would be
+        # measured against the strongest tops of the spectrum.
+        came = [i for i in shown if i in self.heights]
+        ratio = height_ratio(
+            np.array([shown[i].ppm for i in came]).reshape(-1, tops.shape[1]),
+            np.array([self.heights[i] for i in came]), tops, size, self.scale)
         others = np.array([p.ppm for i, p in shown.items() if i not in set(mine)])
         if len(others) and len(tops):
             near = np.linalg.norm((tops[:, None] - others[None]) / self.scale, axis=2)
             free = near.min(axis=1) > SAME_TOP
             tops, size = tops[free], size[free]
         at = np.array([shown[i].ppm for i in mine])
-        known = np.array([self._came_with(i) for i in mine])
+        known = np.array([self._expected(i, ratio) for i in mine])
         nuclei = [a.nucleus for a in self.spectrum.axes]
         if self.settings.signs == "positive" and not (known < 0).any():
             tops, size = tops[size > 0], size[size > 0]
-        ratio = height_ratio(at, known, tops, size, self.scale)
-        answer = adapt(at, known, tops, size, reach, weights(nuclei), self.scale, ratio)
+        by_hand = [i in self.moved and i not in self.adapted for i in mine]
+        answer = adapt(at, known, tops, size, reach, weights(nuclei), self.scale,
+                       further, by_hand)
         self._remember()
         count = {"moved": 0, "gone": 0, "check": 0}
         for ident, place, (top, why) in zip(mine, at, answer, strict=True):
@@ -310,9 +321,10 @@ class Session:
                 count["check"] += 1
         return count
 
-    def _came_with(self, ident: int) -> float:
+    def _expected(self, ident: int, ratio: float) -> float:
+        """Signed height a peak should have on its top in this spectrum."""
         if ident in self.heights:
-            return self.heights[ident]
+            return ratio * self.heights[ident]
         if ident <= len(self.candidates.at):
             return float(self.candidates.heights[ident - 1])
         return math.nan

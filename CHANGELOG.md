@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.6 - 2027-01-02 (not published until confirmed)
+
+### Fixed: Adapt left peaks beside their tops
+
+Reported on 0.10.5, with a picture: "adapt region selected peak should move to find
+the near peak right? but do not move". Two peaks moved off their tops by hand stayed
+there.
+
+- A peak now goes to a free top anywhere within **up to**. It used to stay from 84 %
+  of that distance on, or from 63 % when the top had another height, and was then
+  wrongly marked "shares a top".
+- **Region…** and **Selected** look up to five times further when there is no free top
+  so near, for a top of like height. Peaks moved so far are always marked. **All**
+  keeps to **up to**.
+- A peak put beside another one by hand finds its way back too.
+- The heights are compared over the whole list. With few peaks in the box, a weak peak
+  was measured against the strongest tops of the spectrum.
+- When a peak stays, the line below the map says so in orange, with its number and
+  the distance to the nearest free top.
+
 ## 0.10.5 - 2027-01-02 (not published until confirmed)
 
 ### Fixed: selecting a region with the mouse on the main plot

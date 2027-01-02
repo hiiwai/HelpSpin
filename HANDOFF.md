@@ -1332,6 +1332,17 @@ CSP from the lists only.
   steps, 35 % of the peaks moving (mean 0.05 or 0.12 ppm), 5 % broadening away. At
   0.05: 32 of 404 wrong, 19 of them without a top of their own, 27 marked, and 42
   marked though right. At 0.12: 57 wrong, 49 marked. **Not tried on a real titration.**
+- **0.10.6, reported on a GB1 HSQC: peaks moved off by hand did not come back.** The
+  price of staying (`NEARER` * cost + `PUSHED`) was below the cost itself from 84 % of
+  the reach on, so a peak with no rival stayed. It has to be above it for every cost
+  allowed: asserted beside the constants. `NEARER` went from 0.5 to 0.75 for that.
+  Region and Selected (`further=True`) have a second round, `FURTHER` times as far, for
+  peaks with no top in reach and tops of like height (`LIKE`); All has not. Peaks that
+  lost their top to another one are left out of it, unless put there by hand: with
+  them, working box after box made three times as many errors. The height ratio comes
+  from the whole list. Simulated, 8 series of 100 peaks, 5 steps, 35 % moving, wrong
+  of 3973, before -> All -> Region: mean 0.05 ppm 18 -> 18 -> 18, 0.12 98 -> 85 -> 84,
+  0.25 400 -> 301 -> 251. Still not tried on a real titration.
 - The box is `SpectrumCanvas.want_peak_box()`; it uses the zoom band but never zooms.
 - **Dynamics Center** (`to_dynamics`, `save_for_bruker`): its manual, version 007,
   pages 101, 102, 168, 169: same xml as TopSpin, `peaklist.xml` beside the 2rr, or

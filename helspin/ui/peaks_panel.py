@@ -84,6 +84,7 @@ from ..infrastructure.peak_files import (
 )
 from ..infrastructure.peak_spectrum import PeakSpectrum, read_peak_spectrum
 from ..services.checked_spectra import count_checked, save_checked
+from ..services.peak_adapt import FURTHER, GONE, SHARED
 from ..services.peak_picking import (
     ARTINA,
     DEEP,
@@ -469,11 +470,14 @@ class PeaksPanel(QWidget):
         what = ("\nto the peak tops near them, all together: no two on one top.\n"
                 "A peak with no top in reach stays. Doubtful ones are marked.\n"
                 "Tops lower than Height / noise do not count.")
-        self.btn_region.setToolTip("Drag a box on the map: moves the peaks in it" + what)
-        self.btn_adapt_chosen.setToolTip("Moves the selected peaks" + what)
+        beyond = (f"\nOne with no top so near looks up to {FURTHER:g} times as far,\n"
+                  "and is marked when it went there.")
+        self.btn_region.setToolTip("Drag a box on the map: moves the peaks in it"
+                                   + what + beyond)
+        self.btn_adapt_chosen.setToolTip("Moves the selected peaks" + what + beyond)
         self.btn_adapt_all.setToolTip("Moves every peak" + what)
         self.btn_region.clicked.connect(lambda: self.plot.want_peak_box(True))
-        self.btn_adapt_chosen.clicked.connect(lambda: self.adapt(self.selected()))
+        self.btn_adapt_chosen.clicked.connect(lambda: self.adapt(self.selected(), True))
         self.btn_adapt_all.clicked.connect(
             lambda: self.adapt({p.ident for p in self.model.rows}))
         self.reach = _dspin(0.01, 1.0, 0.1, 0.01, 2)
@@ -523,7 +527,7 @@ class PeaksPanel(QWidget):
         self.plot.peakTopWanted.connect(lambda _p, n: self.to_top(n))
         self.plot.peakMoving.connect(self.show_moving)
         self.plot.peakBoxWaiting.connect(self.show_box_waiting)
-        self.plot.peakBoxDrawn.connect(lambda _p, inside: self.adapt(inside))
+        self.plot.peakBoxDrawn.connect(lambda _p, inside: self.adapt(inside, True))
         self.plot.peaksRight.connect(lambda _p, n: self.is_right(n))
         self.plot.mapsDrawn.connect(self._show_map_settings)
 
@@ -559,6 +563,7 @@ class PeaksPanel(QWidget):
         self.hint = QLabel(HINT)
         self.hint.setStyleSheet("color: gray")
         self.hint.setWordWrap(True)
+        self._adapt_told = False                   # it says what Adapt did
         drawn = QWidget()
         box = QVBoxLayout(drawn)
         box.setContentsMargins(0, 0, 0, 0)
@@ -1089,6 +1094,8 @@ class PeaksPanel(QWidget):
 
     def _show_list(self) -> None:
         """Everything that depends on which candidates are peaks."""
+        if self._adapt_told:                       # true no longer
+            self.show_box_waiting(False)
         chosen = self.selected()
         peaks = self.session.peaks() if self.session is not None else PeakList(())
         self.table.selectionModel().blockSignals(True)
@@ -1180,8 +1187,11 @@ class PeaksPanel(QWidget):
                           "others are on one or have none free nearby."
                           if len(moved) < len(chosen) else HINT)
 
-    def adapt(self, idents) -> None:
-        """Put these peaks on the tops near them, as one step."""
+    def adapt(self, idents, further: bool = False) -> None:
+        """Put these peaks on the tops near them, as one step.
+
+        ``further``: they were pointed at, not simply all of them.
+        """
         if self.session is None or self._job is not None:
             return
         idents = set(idents)
@@ -1189,16 +1199,26 @@ class PeaksPanel(QWidget):
             self.hint.setText("No peak there to adapt.")
             return
         try:
-            count = self.session.adapt(idents, self.reach.value())
+            count = self.session.adapt(idents, self.reach.value(), further)
         except PeakError as exc:
             self.hint.setText(str(exc))
             return
         self._show_list()
         self.select(())
-        self.hint.setText(
-            f"Adapted {len(idents)}: {count['moved']} moved, {count['gone']} left where "
-            f"they were for want of a top of their own, {count['check']} to check "
-            "(violet diamonds). Undo takes it all back.")
+        text = (f"Adapted {len(idents)}: {count['moved']} moved, {count['check']} to "
+                "check (violet diamonds). Undo takes it all back.")
+        check = self.session.check
+        stay = [i for i in sorted(idents & check.keys())
+                if check[i].startswith((GONE, SHARED))]
+        if stay:
+            # said so that it is seen: nothing moving looks like a fault
+            who = (f"Peak {stay[0]} stays: {check[stay[0]]}." if len(stay) == 1 else
+                   f"{len(stay)} peaks stay: no free top in reach.")
+            text = f"{who} Raise \u201cup to\u201d, or move by hand.  {text}"
+        self._adapt_told = True
+        self.hint.setText(text)
+        self.hint.setStyleSheet("color: #B25000; font-weight: bold" if stay
+                                else "color: gray")
 
     def is_right(self, ident: int) -> None:
         """One peak, or the selected ones for 0, needs no more checking."""
@@ -1216,6 +1236,7 @@ class PeaksPanel(QWidget):
         self._go_to(next(p for p in self.model.rows if p.ident == ident))
 
     def show_box_waiting(self, on: bool) -> None:
+        self._adapt_told = False
         self.hint.setText("Drag a box around the peaks to adapt.  Esc: not now."
                           if on else HINT)
         self.hint.setStyleSheet("color: #B25000; font-weight: bold" if on

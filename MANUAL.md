@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.10.5
+Version 0.10.6
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -943,9 +943,15 @@ point anew, carry the list along, with the same numbers and labels:
   take the one its neighbour needs.
 - **up to** is how far a peak may go, in ppm of 1H. 15N counts 0.14 times and 13C
   0.25 times as much: 0.10 allows 0.7 ppm in 15N.
+- **Region…** and **Selected** look further for a peak that has no free top so near:
+  up to five times as far, for a top of like height. Such a peak is always marked.
+  **All** keeps to **up to**.
+- Adapt works on the peaks as they are in the window; nothing has to be saved first.
+  A peak you moved away by hand goes back to its top too.
 - Tops lower than **Height / noise** do not count.
 - A peak stays where it is, and is marked, when there is no top in reach (it may
-  have broadened away) or when another peak took the top. Also marked: a long move,
+  have broadened away) or when another peak took the top. The line below the map says
+  so, with the distance to the nearest free top. Also marked: a long move,
   a much weaker top, and a place where another top is as close.
 - One **Undo** takes back the whole step.
 
