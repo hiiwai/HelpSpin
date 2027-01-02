@@ -1,6 +1,6 @@
 # HelSpin — User Manual
 
-Version 0.10.4
+Version 0.10.5
 
 Compare Bruker NMR spectra and build publication figures.
 
@@ -352,9 +352,14 @@ walk off the edge.
 With **X zoom** on, you can also drag a box on the plot to zoom into it.
 A click is never a zoom: the pointer has to move a few pixels first, so
 clicking the plot keeps the range you have. Dragging past the frame zooms up
-to the edge. A box zoom is one step for Edit → Undo. With **Y zoom** also on,
+to the edge. The pointer is a cross while a drag selects a region. A box zoom is one step for Edit → Undo. With **Y zoom** also on,
 the box sets the vertical range too (overlay only — in a stack the box sets
 the ppm range and leaves the lanes alone).
+
+With only **Y zoom** on, a drag selects the heights to zoom into (F1 in a 2D) and
+the horizontal range stays. In a stack it magnifies all spectra, as the wheel does.
+
+With the PP window open, X zoom and Y zoom are on or off in both windows.
 
 ### Y zoom in stacked mode is different, on purpose
 

@@ -792,8 +792,6 @@ class MainWindow(QMainWindow):
             self._peaks_link.join(None)
             return
         panel = self._peaks_panel
-        panel.range_bar.set_zoom_toggle(self._canvas.zoom_mode())
-        panel.range_bar.set_y_zoom_toggle(self._canvas.y_zoom_mode())
         if panel.path in self._plotted_2d():
             self._peaks_link.join(panel.path)
 
@@ -830,13 +828,13 @@ class MainWindow(QMainWindow):
             panel.follow.setChecked(load_follow_main_zoom())
             panel.follow.toggled.connect(self._on_follow_main)
             panel.saved.connect(self._on_peak_list_saved)
-
-            def along(act):
-                return lambda on: act(on) if panel.follow.isChecked() else None
+            # What the mouse does is one setting for both windows, also while
+            # each has its own range: with X zoom pressed here only, a drag on
+            # the main plot did nothing (reported on 0.10.3).
             for a, b in ((self._adjustment_bar, panel.range_bar),
                          (panel.range_bar, self._adjustment_bar)):
-                a.zoomModeChanged.connect(along(b.set_zoom_toggle))
-                a.yZoomModeChanged.connect(along(b.set_y_zoom_toggle))
+                a.zoomModeChanged.connect(b.set_zoom_toggle)
+                a.yZoomModeChanged.connect(b.set_y_zoom_toggle)
             panel.range_bar.set_zoom_toggle(canvas.zoom_mode())
             panel.range_bar.set_y_zoom_toggle(canvas.y_zoom_mode())
             canvas.peakClicked.connect(lambda _path, n, more: panel.toggle(n, more))

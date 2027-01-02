@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.5 - 2027-01-02 (not published until confirmed)
+
+### Fixed: selecting a region with the mouse on the main plot
+
+Reported: "main canvas x zoom does not work as before like pp which I can select
+region by mouse. main canvas y zoom is something wrong", with 0.10.3.
+
+- **X zoom and Y zoom are again one setting for both windows.** Since 0.10.3 the
+  buttons of the PP window and the main window were separate while **Follow main
+  zoom** was off: with X zoom pressed in PP, a drag on the main plot selected
+  nothing. The ranges themselves stay separate, as asked for.
+- **Y zoom selects with the mouse too.** A drag now picks the heights (F1 in a 2D)
+  to zoom into and keeps the horizontal range. It used to move the selected
+  spectrum instead, or, in a 2D, to do nothing visible. In a stack it magnifies
+  the spectra and leaves the lanes alone, as the wheel does.
+- The dragged box keeps up with the pointer on large maps with peak lists: the plot
+  is no longer rendered again at every step.
+- The pointer is a cross over the plot while a zoom button is on.
+
 ## 0.10.4 - 2027-01-01 (not published until confirmed)
 
 ### Added: Adapt, for titrations

@@ -1324,12 +1324,14 @@ class SpectrumCanvas(QWidget):
         """
         self._zoom_mode = bool(enabled)
         self._cancel_zoom_band()
+        self._rest_cursor()
 
     def zoom_mode(self) -> bool:
         return self._zoom_mode
 
     def set_y_zoom_mode(self, enabled: bool) -> None:
-        """Wheel zooms the VERTICAL range, all spectra together.
+        """Wheel zooms the VERTICAL range, all spectra together; dragging
+        selects a band of heights to zoom to.
 
         Independent of the horizontal toggle rather than exclusive with it:
         with both on the wheel zooms both axes at once, which is what the 2D
@@ -1342,6 +1344,17 @@ class SpectrumCanvas(QWidget):
         between them.
         """
         self._y_zoom_mode = bool(enabled)
+        self._cancel_zoom_band()
+        self._rest_cursor()
+
+    def _rest_cursor(self) -> None:
+        """A cross while a drag on the plot selects a region."""
+        zooming = self._zoom_mode or self._y_zoom_mode
+        self._canvas.setCursor(Qt.CrossCursor if zooming else Qt.ArrowCursor)
+
+    def _only_heights(self) -> bool:
+        """Y zoom alone: the dragged box spans the plot from side to side."""
+        return self._y_zoom_mode and not self._zoom_mode and not self._peak_box
 
     def y_zoom_mode(self) -> bool:
         return self._y_zoom_mode
@@ -1546,10 +1559,12 @@ class SpectrumCanvas(QWidget):
         # A box already open means its release was never seen (released over
         # another window, say). Drop it rather than orphan its rectangle.
         self._cancel_zoom_band()
-        rect = Rectangle(
-            (float(event.xdata), float(event.ydata)), 0, 0,
-            fill=False, edgecolor="#555555", linestyle="--", linewidth=0.8,
-        )
+        self._clear_crosshair()
+        # Not drawn by matplotlib (animated): each step of the drag would
+        # render every contour and peak list again, and the box would trail
+        # behind the pointer. Qt draws it over the picture.
+        rect = Rectangle((float(event.xdata), float(event.ydata)), 0, 0,
+                         fill=False, animated=True)
         axes.add_patch(rect)
         self._zoom_band = (axes, float(event.xdata), float(event.ydata), rect)
         return True
@@ -1586,10 +1601,14 @@ class SpectrumCanvas(QWidget):
         point = self._band_point(event)
         if point is None:
             return
-        _axes, x0, y0, rect = self._zoom_band
+        axes, x0, y0, rect = self._zoom_band
         x1, y1 = point
+        if self._only_heights():
+            x0, x1 = axes.get_xlim()
         rect.set_bounds(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
-        self._canvas.draw_idle()
+        (left, a), (right, b) = axes.transData.transform([(x0, y0), (x1, y1)])
+        height = self._figure.bbox.height
+        self._canvas.drawRectangle([left, height - a, right - left, a - b])
 
     def _cancel_zoom_band(self) -> None:
         if self._zoom_band is None:
@@ -1600,7 +1619,7 @@ class SpectrumCanvas(QWidget):
         except (ValueError, NotImplementedError):   # already gone in a redraw
             pass
         self._zoom_band = None
-        self._canvas.draw_idle()
+        self._canvas.drawRectangle(None)
 
     def _finish_zoom_band(self, event) -> None:
         """Apply the dragged box. A click is never a zoom.
@@ -1625,7 +1644,7 @@ class SpectrumCanvas(QWidget):
         x1, y1 = end
         dx, dy = self._pixel_distance(axes, (x0, y0), (x1, y1))
         slop = self._click_slop()
-        wide, tall = dx >= slop, dy >= slop
+        wide, tall = dx >= slop and not self._only_heights(), dy >= slop
         if not (wide or tall):
             return
 
@@ -1644,9 +1663,17 @@ class SpectrumCanvas(QWidget):
             # in overlay: in stacked mode an explicit vertical window crops
             # the fixed lanes and whole spectra vanish (HANDOFF 4.r).
             use_height = tall and self._y_zoom_mode and not stacked
-            if not (wide or use_height):
+            magnify = tall and stacked and self._only_heights()
+            if not (wide or use_height or magnify):
                 return
             self.push_undo()
+            if magnify:
+                # As the wheel does: the lanes stay, the spectra grow, by as
+                # much as the box would have to grow to fill the plot.
+                bottom, top = sorted(axes.get_ylim())
+                gain = self._stack_gain * (top - bottom) / (high_y - low_y)
+                if np.isfinite(gain):
+                    self._stack_gain = gain
             if wide:
                 self._ppm_range = (high_x, low_x)
             if use_height:
@@ -2557,9 +2584,11 @@ class SpectrumCanvas(QWidget):
             self.move_peak(0)
         self._peak_box = on
         self._cancel_zoom_band()
-        self._canvas.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
         if on:
+            self._canvas.setCursor(Qt.CrossCursor)
             self._canvas.setFocus()                    # so that Esc reaches the plot
+        else:
+            self._rest_cursor()
         self.peakBoxWaiting.emit(on)
 
     def _finish_peak_box(self, event) -> None:
@@ -2586,10 +2615,12 @@ class SpectrumCanvas(QWidget):
         if ident == self._peak_moving:
             return
         self._peak_moving = ident
-        self._canvas.setCursor(Qt.CrossCursor if ident else Qt.ArrowCursor)
         if ident:
+            self._canvas.setCursor(Qt.CrossCursor)
             self.peakClicked.emit(self._peak_target, ident, False)
             self._canvas.setFocus()                    # so that Esc reaches the plot
+        else:
+            self._rest_cursor()
         self.peakMoving.emit(ident)
 
     def _want_peak(self, ax, x: float, y: float, moving: int = 0) -> None:
@@ -4514,7 +4545,7 @@ class SpectrumCanvas(QWidget):
             self._canvas.draw_idle()
 
     def _on_mouse_move(self, event) -> None:
-        if (self._zoom_mode or self._peak_box) and self._zoom_band is not None:
+        if self._zoom_band is not None:
             self._update_zoom_band(event)
             return
         # Dragging the selected trace takes precedence over the crosshair.
@@ -4790,9 +4821,10 @@ class SpectrumCanvas(QWidget):
             return
         if self._take_peak(event):
             return
-        if self._zoom_mode:
+        if self._zoom_mode or self._y_zoom_mode:
             # In zoom mode the drag draws a box; it must not also move a
-            # trace, or one gesture would do two things at once.
+            # trace, or one gesture would do two things at once. Y zoom alone
+            # did move the selected spectrum until 0.10.5 (reported).
             if event.inaxes is not None:
                 self._begin_zoom_band(event)
             return
@@ -4868,7 +4900,7 @@ class SpectrumCanvas(QWidget):
         if self._peak_box and self._zoom_band is not None:
             self._finish_peak_box(event)
             return
-        if self._zoom_mode and self._zoom_band is not None:
+        if self._zoom_band is not None:
             self._finish_zoom_band(event)
             return
         if self._label_drag is not None:

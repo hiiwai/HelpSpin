@@ -175,7 +175,8 @@ def test_pp_zooms_on_its_own_from_the_start(window, expno, second, qtbot):
     pp.range_bar.set_zoom_toggle(True)
     plot.set_map_view((10.0, 7.0), (130.0, 108.0))
     _settle(qtbot, window)
-    assert pp.plot.map_view() == mine and not plot.zoom_mode()
+    assert pp.plot.map_view() == mine
+    assert plot.zoom_mode()                     # what the mouse does is shared
     assert plot.map_view() == ((10.0, 7.0), (130.0, 108.0))
     assert plot.traces[0].contour_levels == 9
     _plot(window, qtbot, second)                               # the spectrum follows
@@ -190,7 +191,7 @@ def test_pp_zooms_on_its_own_from_the_start(window, expno, second, qtbot):
     assert pp.plot.map_view() == mine
     pp.follow.setChecked(True)
     _settle(qtbot, window)
-    assert pp.plot.map_view() == plot.map_view() and not pp.plot.zoom_mode()
+    assert pp.plot.map_view() == plot.map_view()
     assert load_follow_main_zoom()                             # for the next start
 
 

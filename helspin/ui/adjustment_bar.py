@@ -194,8 +194,8 @@ class AdjustmentBar(QWidget):
         self._zoom_toggle = QPushButton("X zoom")
         self._zoom_toggle.setCheckable(True)
         self._zoom_toggle.setToolTip(
-            "Wheel zooms the ppm axis about the cursor;\n"
-            "drag a box to zoom into it.\n"
+            "Drag a box on the plot to zoom into it;\n"
+            "the wheel zooms about the cursor.\n"
             "Off: the wheel scales the selected spectrum instead."
         )
         self._zoom_toggle.toggled.connect(self.zoomModeChanged)
@@ -205,7 +205,8 @@ class AdjustmentBar(QWidget):
         self._y_zoom_toggle = QPushButton("Y zoom")
         self._y_zoom_toggle.setCheckable(True)
         self._y_zoom_toggle.setToolTip(
-            "Wheel zooms the intensity axis about the cursor,\n"
+            "Drag over the heights to zoom into; the wheel zooms\n"
+            "the vertical axis about the cursor (F1 in a 2D),\n"
             "moving ALL spectra together.\n"
             "Different from scaling one spectrum: this changes\n"
             "nothing between them.\n"

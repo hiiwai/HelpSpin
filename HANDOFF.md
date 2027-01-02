@@ -1,6 +1,7 @@
 # HelSpin — engineering handoff
 
-Version at time of writing: **0.5.4**. Read this before changing anything;
+First written at 0.5.4 and extended since; the newest sections (PP window, 0.10.x)
+are at the end. Read this before changing anything;
 several decisions below were arrived at by getting them wrong first.
 
 ---
@@ -631,6 +632,15 @@ Two traps already sprung here, both now guarded by tests:
 - **Its undo key must NOT be `"y_zoom"`.** Sharing the key lets a Fit Y within
   the coalescing window merge into the preceding wheel burst, so one undo
   jumps past both and the zoom is unreachable.
+
+A drag with Y zoom alone selects a band of heights (0.10.5): `_y_range` in
+overlay, F1 in 2D, `_stack_gain` in a stack (4.r). Until then it fell through to
+dragging the selected trace, which was reported as "y zoom is something wrong".
+The box is drawn by Qt over the finished picture (`drawRectangle`), never by a
+matplotlib redraw: a map with peak lists takes too long to render per mouse step.
+
+The X and Y zoom BUTTONS are shared by the main window and PP even when each has
+its own range; separate buttons (0.10.3, 0.10.4) read as "X zoom is broken".
 
 The wheel handler checks the zoom toggles BEFORE the selection check. Reverse
 that order and Y zoom is dead until a trace happens to be selected.
