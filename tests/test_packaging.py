@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -199,6 +200,33 @@ def test_running_main_module_as_a_script_is_what_failed(tmp_path):
     assert "relative import" in result.stderr
 
 
+def _entry():
+    spec = importlib.util.spec_from_file_location("entry", PACKAGING / "helspin_entry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("system, own, known, set_to", [
+    ("darwin", None, None, True),             # the bundle on another Mac
+    ("darwin", None, "/python/cert.pem", False),
+    ("linux", "/mine.pem", None, False),      # the user's own choice stays
+    ("win32", None, None, False),
+])
+def test_a_bundle_finds_the_certificates_of_the_system(monkeypatch, tmp_path, system,
+                                                       own, known, set_to):
+    """Else the ARTINA and DEEP Picker downloads are refused there."""
+    entry = _entry()
+    there = tmp_path / "cert.pem"
+    there.write_text("x")
+    monkeypatch.setattr(entry.sys, "platform", system)
+    monkeypatch.setattr(entry.ssl, "get_default_verify_paths",
+                        lambda: SimpleNamespace(cafile=known))
+    monkeypatch.setenv("SSL_CERT_FILE", own or "")
+    entry.find_certificates((str(tmp_path / "none.pem"), str(there)))
+    assert os.environ["SSL_CERT_FILE"] == (str(there) if set_to else own or "")
+
+
 # -- releases: Linux, macOS and Windows, always together ----------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -221,3 +249,12 @@ def test_linux_scripts_can_be_run(script):
     path = PACKAGING / script
     assert os.access(path, os.X_OK)
     subprocess.run(["bash", "-n", str(path)], check=True)
+
+
+def test_the_release_notes_of_this_version_name_its_files():
+    notes = PACKAGING / "notes" / f"{helspin.__version__}.md"
+    if not notes.exists():
+        pytest.skip("the changelog section is used")
+    text = notes.read_text(encoding="utf-8")
+    for end in ("-arm64.dmg", "-setup.exe", "-linux-x86_64.tar.gz"):
+        assert f"HelSpin-{helspin.__version__}{end}" in text

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.6 - 2027-01-02 (not published until confirmed)
+## 0.10.6 - 2027-01-02
 
 ### Fixed: Adapt left peaks beside their tops
 
@@ -20,7 +20,7 @@ there.
 - When a peak stays, the line below the map says so in orange, with its number and
   the distance to the nearest free top.
 
-## 0.10.5 - 2027-01-02 (not published until confirmed)
+## 0.10.5 - 2027-01-02
 
 ### Fixed: selecting a region with the mouse on the main plot
 
@@ -39,7 +39,7 @@ region by mouse. main canvas y zoom is something wrong", with 0.10.3.
   is no longer rendered again at every step.
 - The pointer is a cross over the plot while a zoom button is on.
 
-## 0.10.4 - 2027-01-01 (not published until confirmed)
+## 0.10.4 - 2027-01-01
 
 ### Added: Adapt, for titrations
 
@@ -62,7 +62,7 @@ peak top ... useful for titration as some peaks move more and some are not move"
   Written after its manual (version 007); not yet tried in Dynamics Center itself.
 - TopSpin lists carry experiment, sample, procno and date, as TopSpin's own do.
 
-## 0.10.3 - 2027-01-01 (not published until confirmed)
+## 0.10.3 - 2027-01-01
 
 Three earlier states of this were called 0.10.0, 0.10.0 build 2 and build 3. From
 here every delivery has its own plain number: 0.10.3, 0.10.4 and so on.

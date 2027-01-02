@@ -52,8 +52,13 @@ jobs:
             exit 1
           fi
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            # The notes: this version's section of the changelog.
-            awk -v want="$VERSION" '/^## /{on = ($2 == want); next} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            # The notes: packaging/notes/<version>.md, else this version's
+            # section of the changelog.
+            if [ -f "packaging/notes/$VERSION.md" ]; then
+              cp "packaging/notes/$VERSION.md" "$RUNNER_TEMP/notes.md"
+            else
+              awk -v want="$VERSION" '/^## /{on = ($2 == want); next} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            fi
             gh release create "$TAG" --draft --verify-tag \
               --title "HelSpin $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           fi

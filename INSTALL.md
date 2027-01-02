@@ -1,10 +1,9 @@
 # Installing HelSpin
 
-**Status of this build:** dataset browser only — you can point it at Bruker
-data, browse, filter, and drag datasets. The comparison canvas (dropping
-spectra, overlays, differences, export) is not implemented yet; see the
-README's "what is next" section. This zip is a developer/preview build, not a
-packaged end-user installer (no `.app` / `.exe`, no code signing).
+The ready-made apps for macOS, Windows and Linux need no Python: see
+[macOS: the app bundle](#macos-the-app-bundle-no-conda-needed) and
+[Linux: the ready-made app](#linux-the-ready-made-app-no-conda-needed); on Windows run
+`HelSpin-<version>-setup.exe`. What follows first is for the source zip.
 
 ---
 

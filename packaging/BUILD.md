@@ -6,7 +6,9 @@ draft before it is published.** A published release cannot be changed here
 
 1. The version in `pyproject.toml`, the newest changelog section and the
    manual must agree; rebuild `MANUAL.pdf`
-   (`python packaging/build_manual.py`). Commit to main.
+   (`python packaging/build_manual.py`). When versions in between were not
+   released, write what is new since the last release in
+   `packaging/notes/<version>.md`. Commit to main.
 2. Tag it and start everything with one command:
 
    ```
@@ -14,7 +16,7 @@ draft before it is published.** A published release cannot be changed here
    gh workflow run release.yml -f tag=v<version>
    ```
 
-   That makes the draft (notes from the changelog, source zip), builds for the
+   That makes the draft (those notes, or the changelog section; source zip), builds for the
    three systems at the same time and attaches the files. Add `-f intel=true`
    for an Intel Mac image as well.
 3. When the run is green (`gh run list --workflow=release.yml`), open the draft
